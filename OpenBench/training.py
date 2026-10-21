@@ -153,6 +153,8 @@ def validate_schedule(files, config):
             raise ValidationError('Supported schedule files: Rust, TOML, JSON, Python, shell and text.')
     if not any(name.endswith('.rs') and source.strip() for name, source in files.items()):
         raise ValidationError('Add your Rust training schedule before saving.')
+    from OpenBench.training_stage_manifest import custom_dataset_stages
+    custom_dataset_stages(files)
     if isinstance(config, dict):
         config = {key: value for key, value in config.items() if key not in ('min_vram_gb', 'min_disk_gb')}
     if not isinstance(config, dict) or set(config) - set(DEFAULT_SETTINGS):

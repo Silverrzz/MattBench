@@ -499,6 +499,12 @@ def dataset_stages(spec):
 
 
 def schedule_dataset_stages(schedule):
+    from OpenBench.training_stage_manifest import MANIFEST as STAGE_MANIFEST, custom_dataset_stages
+    if STAGE_MANIFEST in schedule.files:
+        try:
+            return custom_dataset_stages(schedule.files)
+        except ValidationError:
+            return []
     spec, current = builder_state(schedule)
     if not spec or not current:
         return []
