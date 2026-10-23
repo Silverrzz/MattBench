@@ -46,8 +46,7 @@ def worker_rows(user, identifier=None):
         machines = list(machines)
     else:
         connected = recent & (~Q(info__has_key='disconnected') | Q(info__disconnected=False) | Q(info__disconnected=None))
-        # Historical registrations must not displace connected workers.
-        machines = list(machines.filter(connected)) + list(machines.exclude(connected)[:250])
+        machines = list(machines.filter(connected))
     capabilities = {worker.machine_id: worker for worker in TrainingWorker.objects.filter(machine__in=machines, enabled=True)}
     active_training = {run.worker_id: run for run in TrainingRun.objects.filter(worker__in=capabilities.values(), state__in=TRAINING_ACTIVE).only('id', 'name', 'worker_id', 'metrics')}
     jobs = {row.pk: row for row in Test.objects.filter(pk__in=[machine.workload for machine in machines]).select_related('dev')}
@@ -115,7 +114,7 @@ def worker_rows(user, identifier=None):
         gpu_workers = list(gpu_workers)
     else:
         connected = Q(enabled=True) & recent
-        gpu_workers = list(gpu_workers.filter(connected)) + list(gpu_workers.exclude(connected)[:250])
+        gpu_workers = list(gpu_workers.filter(connected))
     training = {run.worker_id: run for run in TrainingRun.objects.filter(worker__in=gpu_workers, state__in=TRAINING_ACTIVE).only('id', 'name', 'worker_id', 'metrics')}
     for worker in gpu_workers:
         info = worker.info
@@ -160,12 +159,10 @@ def index(request):
     from OpenBench.views import render
     rows = worker_rows(request.user)
     connected = [row for row in rows if row['online']]
-    old = [row for row in rows if not row['online']]
     return render(request, 'workers.html', {
         'page_title': 'Workers',
         'worker_groups': [
             {'id': 'connected', 'title': 'Connected workers', 'workers': connected, 'empty': 'No workers connected'},
-            {'id': 'old', 'title': 'Old workers', 'workers': old, 'empty': 'No old workers'},
         ],
         'online_count': len(connected),
         'busy_count': sum(row['state'] == 'Busy' for row in rows),
