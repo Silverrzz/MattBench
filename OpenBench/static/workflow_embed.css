@@ -1,7 +1,13 @@
 body { min-width: 0; }
-.wf-expose-input { align-self: flex-start; margin-top: 6px; padding: 4px 9px; border: 1px solid #555562; border-radius: 5px; background: transparent; color: #c7c8d0; font-size: 12px; cursor: pointer; }
-.wf-expose-input[aria-pressed="true"] { border-color: #84b9a9; color: #9ed6c0; }
-.wf-expose-input:disabled { opacity: .65; cursor: not-allowed; }
+.wf-input-legend { margin: 0 0 18px; color: var(--muted); font-size: 12px; line-height: 1.5; }
+.wf-input-control { display: grid; grid-template-columns: minmax(0, 1fr) 32px; gap: 6px; align-items: center; min-width: 0; }
+.wf-expose-input { display: grid; place-items: center; width: 32px; height: 32px; padding: 0; border: 1px solid transparent; border-radius: 5px; background: transparent; color: var(--muted); cursor: pointer; }
+.wf-expose-input svg { width: 19px; height: 19px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; }
+.wf-expose-input:hover { background: var(--surface); color: var(--text); }
+.wf-expose-input[aria-pressed="true"] { border-color: #537f72; background: #20342f; color: #9ed6c0; }
+.wf-expose-input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.wf-expose-input:disabled { cursor: not-allowed; }
+@media (min-width: 641px) and (pointer: fine) { #content #workload-form .wf-input-control > :is(input, select, textarea) { min-height: 32px; padding: 6px 8px; font-size: 14px; line-height: 1.2; } }
 #sidebar, #content-header, .sidebar-backdrop, .skip-link, nav[aria-label="Training"], .page-heading, footer { display: none !important; }
 #content-parent { margin-left: 0; }
 #main-content { padding: 0; }

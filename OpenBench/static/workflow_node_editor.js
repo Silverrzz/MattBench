@@ -22,23 +22,40 @@
         const connected = new Set(payload.connected_inputs || []);
         const form = document.getElementById('workload-form') || document.getElementById('training-new-form');
         if (!form || !payload.setting_ports) return;
+        const legend = document.createElement('p');
+        legend.className = 'wf-input-legend';
+        legend.textContent = 'Use the connection icon beside a field to show it as a workflow input.';
+        form.prepend(legend);
         for (const path of Object.keys(payload.setting_ports)) {
             if (['parameters.dev_network', 'parameters.base_network', 'dataset', 'network'].includes(path)) continue;
             const name = path === 'engine' && form.id === 'workload-form' ? 'dev_engine' : path.replace(/^parameters\./, '').replace(/^training\./, '');
             const input = form.elements.namedItem(name);
             const field = input?.closest?.('.field');
             if (!field || field.hidden) continue;
+            const label = form.querySelector(`label[for="${CSS.escape(input.id)}"]`)?.textContent.trim() || name.replaceAll('_', ' ');
+            const control = document.createElement('div');
+            control.className = 'wf-input-control';
+            input.replaceWith(control);
             const button = document.createElement('button');
             button.type = 'button'; button.className = 'wf-expose-input';
+            const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+            icon.setAttribute('viewBox', '0 0 20 20'); icon.setAttribute('aria-hidden', 'true');
+            const line = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+            line.setAttribute('d', 'M6 10h8');
+            const left = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+            left.setAttribute('cx', '4'); left.setAttribute('cy', '10'); left.setAttribute('r', '2');
+            const right = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+            right.setAttribute('cx', '16'); right.setAttribute('cy', '10'); right.setAttribute('r', '2');
+            icon.append(line, left, right); button.append(icon);
             const update = () => {
                 const active = exposedInputs.has(path);
-                button.textContent = active ? 'Workflow input enabled' : 'Expose workflow input';
                 button.setAttribute('aria-pressed', String(active));
-                button.title = connected.has(path) ? 'Disconnect this input on the canvas before hiding it.' : active ? 'Use only the configured value' : 'Show an input port on the workflow node';
+                button.setAttribute('aria-label', (active ? 'Hide' : 'Expose') + ' workflow input for ' + label);
+                button.title = connected.has(path) ? 'Disconnect this input on the canvas before hiding it' : active ? 'Hide workflow input for ' + label : 'Expose workflow input for ' + label;
                 button.disabled = connected.has(path);
             };
             button.addEventListener('click', () => { if (exposedInputs.has(path)) exposedInputs.delete(path); else exposedInputs.add(path); update(); });
-            field.append(button); update();
+            control.append(input, button); update();
         }
     });
     document.addEventListener('submit', event => {
