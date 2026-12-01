@@ -359,6 +359,7 @@
         }
         if (step.kind === 'select') field(body, 'Matching file patterns', (config.patterns || ['*']).join('\n'), value => { config.patterns = value.split('\n').filter(Boolean); }, null, 'textarea');
         if (['train', 'convert', 'split'].includes(step.kind)) field(body, 'Training profile', config.profile || '', value => { config.profile = value; if (step.kind === 'train') { if (config.schedule_mode === 'saved') delete config.schedule; else if (!('files' in config)) config.spec = structuredClone(data.schedule_defaults[value || definition.profile]); } renderInspector(); }, choices(data.profiles, profile ? 'Default · ' + profile.name : 'Workflow default'));
+        if (step.kind === 'train' && config.profile && config.profile !== definition.profile) body.append(make('p', 'This node uses ' + (profile?.name || config.profile) + ', overriding the workflow default.', 'wf-inline-note'));
         if (step.kind === 'train' && !profile) { body.append(make('p', 'Choose an available training profile.', 'wf-inline-note')); return; }
         if (step.kind === 'split') {
             field(body, 'Validation fraction', config.validation_fraction ?? .1, value => { config.validation_fraction = value; }, null, 'number');

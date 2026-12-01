@@ -270,8 +270,11 @@ def resolve_inputs(run):
     if len(selected) > 4096:
         raise ValidationError('Select at most 4096 dataset files per run.')
     target = config.get('dataset_format', 'vf')
-    if any(file['format'] not in ('pgn', target) for file in selected):
-        raise ValidationError('The selected dataset format does not match the training profile.')
+    incompatible = sorted({file['format'] for file in selected if file['format'] not in ('pgn', target)})
+    if incompatible:
+        profile = config.get('training_profile') or {}
+        name = profile.get('name') or profile.get('id') or 'selected'
+        raise ValidationError('The %s training profile expects %s or PGN data, but this dataset contains %s. Choose a compatible schedule/profile or dataset.' % (name, target.upper(), ', '.join(value.upper() for value in incompatible)))
     repository = config['bullet_repo'].removeprefix('https://github.com/')
     bullet_ref = run.snapshot.get('bullet_commit') if run.snapshot.get('resume') else config['bullet_ref']
     response = requests.get('https://api.github.com/repos/%s/commits/%s' % (repository, quote(bullet_ref or config['bullet_ref'], safe='')), timeout=30)

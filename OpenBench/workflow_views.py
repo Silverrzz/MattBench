@@ -108,7 +108,7 @@ def launch(request, identifier):
 def run_data(run):
     nodes = {node['id']: node for node in run.snapshot['steps']}
     steps = []
-    for step in run.steps.all():
+    for step in run.steps.select_related('test', 'training', 'task'):
         node = nodes[step.key]
         url = '/training/%d/' % step.training_id if step.training_id else '/%s/%d/' % ('datagen' if node['kind'] == 'datagen' else 'test', step.test_id) if step.test_id else '/workflows/tasks/%d/' % step.task_id if step.task_id else ''
         elo = None
@@ -118,10 +118,42 @@ def run_data(run):
             elo = {'estimate': round(estimate, 2), 'lower': round(lower, 2), 'upper': round(upper, 2)}
         workload = node['config'].get('workload', {})
         revisions = {side: workload.get(side, {}) for side in ('dev', 'base')}
+        live = {}
+        if step.test_id:
+            test = step.test
+            live = {'games': test.games, 'wins': test.wins, 'draws': test.draws, 'losses': test.losses, 'llr': test.currentllr, 'target': test.max_games, 'mode': test.test_mode, 'approved': test.approved}
+        elif step.training_id:
+            training = step.training
+            while training.recovery_run_id:
+                training = training.recovery_run
+            url = '/training/%d/' % training.pk
+            metrics = training.metrics or {}
+            settings = training.snapshot.get('settings', {})
+            profile = settings.get('training_profile') or {}
+            live = {'state': training.state, 'progress': metrics.get('progress'), 'progress_known': metrics.get('progress_known', 1), 'phase': metrics.get('preparation_step', ''), 'superbatch': metrics.get('superbatch', training.completed_superbatches), 'profile': profile.get('name') or profile.get('id', ''), 'dataset_format': settings.get('dataset_format', '')}
+        elif step.task_id:
+            task = step.task
+            live = {'state': task.state, 'progress': task.metrics.get('progress'), 'progress_known': task.metrics.get('progress_known', 1), 'phase': task.metrics.get('preparation_step', '')}
         steps.append({'id': step.key, 'name': node['name'], 'kind': node['kind'], 'state': step.state, 'outcome': step.outcome, 'attempts': step.attempts,
-                      'message': step.message, 'outputs': step.outputs, 'history': step.history, 'url': url, 'worker': node['worker'], 'task': step.task_id, 'elo': elo, 'revisions': revisions})
+                      'message': step.message, 'outputs': step.outputs, 'history': step.history, 'url': url, 'worker': node['worker'], 'task': step.task_id, 'elo': elo, 'revisions': revisions, 'live': live, 'started': step.started.isoformat() if step.started else None, 'finished': step.finished.isoformat() if step.finished else None})
     outputs = [{'id': node['config']['identifier'], 'name': node['name'], 'node': node['id'], 'field': 'node_output', 'source': node.get('inputs', {}).get('value', {}).get('node')} for node in run.snapshot['steps'] if node['kind'] == 'workflow_output']
-    return {'id': str(run.pk), 'state': run.state, 'version': run.version, 'profile': run.snapshot['training_profile'], 'steps': steps, 'message': run.message, 'inputs': run.snapshot.get('input_values', {}), 'input_definitions': run.snapshot.get('input_definitions', run.snapshot.get('run_inputs', [])), 'report': [*run.snapshot.get('report', []), *outputs]}
+    definitions = run.snapshot.get('input_definitions', run.snapshot.get('run_inputs', []))
+    values = run.snapshot.get('input_values', {})
+    labels = {}
+    from OpenBench.models import Network, TrainingDataset, TrainingSchedule
+    for item in definitions:
+        value = values.get(item['id'])
+        if not value:
+            continue
+        if item['type'] == 'dataset':
+            labels[item['id']] = TrainingDataset.objects.filter(pk=value).values_list('name', flat=True).first() or value
+        elif item['type'] == 'schedule':
+            labels[item['id']] = TrainingSchedule.objects.filter(pk=value).values_list('name', flat=True).first() or value
+        elif item['type'] == 'engine':
+            labels[item['id']] = EngineConfig.objects.filter(pk=value).values_list('name', flat=True).first() or value
+        elif item['type'] == 'network':
+            labels[item['id']] = Network.objects.filter(sha256=value).values_list('name', flat=True).first() or value
+    return {'id': str(run.pk), 'state': run.state, 'version': run.version, 'profile': run.snapshot['training_profile'], 'steps': steps, 'message': run.message, 'inputs': values, 'input_labels': labels, 'input_definitions': definitions, 'report': [*run.snapshot.get('report', []), *outputs], 'edges': run.snapshot.get('edges', []), 'layout': run.snapshot.get('layout', {}), 'created': run.created.isoformat(), 'finished': run.finished.isoformat() if run.finished else None}
 
 
 @login_required(login_url='/login/')
