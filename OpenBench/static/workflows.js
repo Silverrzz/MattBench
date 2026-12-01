@@ -13,6 +13,7 @@
     const title = value => String(value || '').toLowerCase().replaceAll('_', ' ').replace(/\b\w/g, char => char.toUpperCase());
     const icon = name => { const node = make('i', undefined, 'fa-solid fa-' + name); node.setAttribute('aria-hidden', 'true'); return node; };
     const tone = step => step.state === 'RUNNING' ? 'running' : step.state === 'WAITING' ? 'waiting' : step.state === 'CANCELLED' || step.outcome === 'error' || step.outcome === 'fail' ? 'error' : step.state === 'COMPLETED' ? 'done' : 'pending';
+    const progressSteps = () => data.steps.filter(step => !['workflow_input', 'workflow_output'].includes(step.kind));
     const status = step => step.outcome ? title(step.outcome) : title(step.state);
     const number = value => Number(value || 0).toLocaleString();
     const time = value => value ? new Date(value).toLocaleString(undefined, {dateStyle: 'medium', timeStyle: 'short'}) : '—';
@@ -50,7 +51,8 @@
     function stat(value, label, color) { const node = make('div', undefined, 'wr-stat'); if (color) node.dataset.tone = color; node.append(make('strong', value), make('span', label)); return node; }
     function renderOverview() {
         const counts = {done: 0, running: 0, waiting: 0, attention: 0, settled: 0};
-        for (const step of data.steps) {
+        const steps = progressSteps();
+        for (const step of steps) {
             if (step.state === 'COMPLETED' && !['error', 'fail', 'cancelled'].includes(step.outcome)) counts.done++;
             if (step.state === 'RUNNING') counts.running++;
             if (step.state === 'WAITING') counts.waiting++;
@@ -61,23 +63,36 @@
         byId('state').dataset.tone = runTone; byId('state').textContent = title(data.state);
         byId('subtitle').textContent = `Version ${data.version} · Started ${time(data.created)}${data.finished ? ' · Finished ' + time(data.finished) : ''}`;
         byId('updated').textContent = ['RUNNING', 'PAUSED', 'CANCELLING'].includes(data.state) ? 'Updates automatically' : 'Final status';
-        byId('stats').replaceChildren(stat(data.steps.length, 'total steps'), stat(counts.done, 'completed'), stat(counts.running, 'running', 'running'), stat(counts.attention || counts.waiting, counts.attention ? 'need attention' : 'awaiting approval', counts.attention ? 'error' : 'waiting'));
-        const percentage = data.steps.length ? Math.round(counts.settled * 100 / data.steps.length) : 0;
+        byId('stats').replaceChildren(stat(steps.length, 'total steps'), stat(counts.done, 'completed'), stat(counts.running, 'running', 'running'), stat(counts.attention || counts.waiting, counts.attention ? 'need attention' : 'awaiting approval', counts.attention ? 'error' : 'waiting'));
+        const percentage = steps.length ? Math.round(counts.settled * 100 / steps.length) : 0;
         byId('progress').setAttribute('aria-valuenow', percentage); byId('progress').firstElementChild.style.width = percentage + '%';
-        byId('progress-label').textContent = `${counts.settled} of ${data.steps.length} steps settled`;
+        byId('progress-label').textContent = `${counts.settled} of ${steps.length} steps settled`;
         for (const button of form.querySelectorAll('[data-run-action]')) {
             const value = button.dataset.runAction;
             button.hidden = value === 'pause' ? data.state !== 'RUNNING' : value === 'resume' ? data.state !== 'PAUSED' : !['RUNNING', 'PAUSED'].includes(data.state);
         }
     }
     function pipelineGeometry() {
-        const steps = new Map(data.steps.map(step => [step.id, step])), links = new Map(), levels = new Map(), lanes = new Map();
+        const visible = progressSteps(), steps = new Map(visible.map(step => [step.id, step])), all = new Map(data.steps.map(step => [step.id, step])), links = new Map(), levels = new Map(), lanes = new Map();
+        const outgoing = new Map();
         for (const edge of data.edges || []) {
-            if (!steps.has(edge.from) || !steps.has(edge.to)) continue;
-            const key = edge.from + '\u0000' + edge.to;
-            if (!links.has(key)) links.set(key, {from: edge.from, to: edge.to, conditions: new Set(), control: false});
-            const link = links.get(key); link.control ||= !edge.output;
-            for (const condition of edge.on || []) link.conditions.add(condition);
+            if (!all.has(edge.from) || !all.has(edge.to)) continue;
+            if (!outgoing.has(edge.from)) outgoing.set(edge.from, []);
+            outgoing.get(edge.from).push(edge);
+        }
+        for (const source of visible) for (const first of outgoing.get(source.id) || []) {
+            const queue = [first.to], visited = new Set();
+            while (queue.length) {
+                const target = queue.shift();
+                if (visited.has(target)) continue;
+                visited.add(target);
+                if (steps.has(target)) {
+                    const key = source.id + '\u0000' + target;
+                    if (!links.has(key)) links.set(key, {from: source.id, to: target, conditions: new Set(), control: false});
+                    const link = links.get(key); link.control ||= !first.output;
+                    for (const condition of first.on || []) link.conditions.add(condition);
+                } else for (const next of outgoing.get(target) || []) queue.push(next.to);
+            }
         }
         const incoming = id => [...links.values()].filter(link => link.to === id);
         const depth = (id, seen = new Set()) => {
@@ -88,7 +103,7 @@
             levels.set(id, result); return result;
         };
         const groups = new Map();
-        for (const step of data.steps) { const column = depth(step.id); if (!groups.has(column)) groups.set(column, []); groups.get(column).push(step); }
+        for (const step of visible) { const column = depth(step.id); if (!groups.has(column)) groups.set(column, []); groups.get(column).push(step); }
         for (const [, group] of [...groups.entries()].sort((a, b) => a[0] - b[0])) {
             const preferred = new Map();
             group.forEach((step, index) => {
@@ -120,7 +135,7 @@
             }
         }
         const width = 176, height = 76, strideX = 248, strideY = 126, margin = 32, points = new Map();
-        for (const step of data.steps) points.set(step.id, {x: margin + levels.get(step.id) * strideX, y: margin + lanes.get(step.id) * strideY});
+        for (const step of visible) points.set(step.id, {x: margin + levels.get(step.id) * strideX, y: margin + lanes.get(step.id) * strideY});
         const rectangles = [...points].map(([id, point]) => ({id, left: point.x, top: point.y, right: point.x + width, bottom: point.y + height}));
         const route = window.MattBenchRouting?.create(rectangles);
         for (const link of links.values()) {
@@ -132,12 +147,13 @@
     }
     function renderFlow() {
         const focused = document.activeElement?.dataset?.step, scrollX = flow.scrollLeft, scrollY = flow.scrollTop;
-        const steps = new Map(data.steps.map(step => [step.id, step]));
+        const visible = progressSteps(), steps = new Map(visible.map(step => [step.id, step]));
         geometry ||= pipelineGeometry();
         const pipeline = byId('pipeline'), lines = byId('lines'), nodes = byId('nodes');
         pipeline.style.width = geometry.width + 'px'; pipeline.style.height = geometry.height + 'px';
         nodes.replaceChildren(); lines.replaceChildren();
-        byId('flow-count').textContent = `${data.steps.length} ${data.steps.length === 1 ? 'step' : 'steps'}`;
+        byId('flow-count').textContent = `${visible.length} ${visible.length === 1 ? 'step' : 'steps'}`;
+        if (!visible.length) nodes.append(make('p', 'No work steps in this workflow.', 'wr-empty'));
         for (const link of geometry.links) {
             const source = steps.get(link.from), target = steps.get(link.to), path = svg('path', {d: link.path, class: 'wr-line'});
             path.dataset.tone = tone(source); path.dataset.active = String(!source.outcome || link.conditions.has(source.outcome));
@@ -147,7 +163,7 @@
                 const label = svg('text', {x: link.labelX, y: link.labelY, class: 'wr-line-label'}); label.textContent = conditions.map(title).join(' / '); lines.append(label);
             }
         }
-        for (const step of data.steps) {
+        for (const step of visible) {
             const point = geometry.points.get(step.id), button = make('button', undefined, 'wr-node');
             button.type = 'button'; button.style.left = point.x + 'px'; button.style.top = point.y + 'px'; button.dataset.tone = tone(step); button.dataset.step = step.id; button.title = `${step.name}: ${status(step)}. ${stepMessage(step)}`; button.setAttribute('aria-pressed', String(step.id === selected)); button.setAttribute('aria-label', button.title);
             const head = make('span', undefined, 'wr-node-top'), symbol = make('span', undefined, 'wr-node-icon'), copy = make('span', undefined, 'wr-node-copy');
@@ -216,7 +232,8 @@
         }
     }
     function render() {
-        if (!selected || !data.steps.some(step => step.id === selected)) selected = (data.steps.find(step => step.state === 'WAITING') || data.steps.find(step => step.state === 'RUNNING') || data.steps.find(step => tone(step) === 'error') || data.steps[0])?.id || null;
+        const steps = progressSteps();
+        if (!selected || !steps.some(step => step.id === selected)) selected = (steps.find(step => step.state === 'WAITING') || steps.find(step => step.state === 'RUNNING') || steps.find(step => tone(step) === 'error') || steps[0])?.id || null;
         renderOverview(); renderFlow(); renderDetail(); renderInputs(); renderReport();
     }
     form.querySelectorAll('[data-run-action]').forEach(button => button.addEventListener('click', () => action(button.dataset.runAction)));

@@ -46,6 +46,7 @@ body:has(.wr-page) #content { max-width: 1700px; }
 .wr-flow { position: relative; overflow: auto; min-height: 230px; max-height: 560px; border-block: 1px solid #303039; background: #19191e; scrollbar-color: #51515c #1b1b20; cursor: grab; }
 .wr-flow.is-dragging { cursor: grabbing; user-select: none; }
 .wr-pipeline { position: relative; min-width: 100%; min-height: 230px; }
+.wr-empty { position: absolute; top: 70px; left: 32px; color: var(--wr-muted); font-size: 12px; }
 .wr-lines { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
 .wr-line { fill: none; stroke: #626470; stroke-width: 2; vector-effect: non-scaling-stroke; }
 .wr-line[data-tone="done"] { stroke: #81af98; }.wr-line[data-tone="running"] { stroke: #e49b9c; }.wr-line[data-tone="error"] { stroke: #d47f87; }
