@@ -96,7 +96,7 @@ def launch(request, identifier):
             if data.get('version') != workflow.version:
                 return JsonResponse({'error': 'Save and reload the current workflow version before running.'}, status=409)
             identifier = uuid.UUID(data.get("request_id", ""))
-            run = WorkflowRun.objects.filter(pk=identifier, workflow=workflow, owner=request.user).first() or start(workflow, request.user, identifier)
+            run = WorkflowRun.objects.filter(pk=identifier, workflow=workflow, owner=request.user).first() or start(workflow, request.user, identifier, data.get('inputs', {}))
         return JsonResponse({'url': '/workflows/runs/%s/' % run.pk})
     except IntegrityError:
         return JsonResponse({'error': 'This run identifier is already in use. Reload before running.'}, status=409)
@@ -110,9 +110,16 @@ def run_data(run):
     for step in run.steps.all():
         node = nodes[step.key]
         url = '/training/%d/' % step.training_id if step.training_id else '/%s/%d/' % ('datagen' if node['kind'] == 'datagen' else 'test', step.test_id) if step.test_id else '/workflows/tasks/%d/' % step.task_id if step.task_id else ''
+        elo = None
+        if step.test_id and node['kind'] == 'test' and step.test.games >= 2:
+            from OpenBench.stats import Elo
+            lower, estimate, upper = Elo(step.test.results())
+            elo = {'estimate': round(estimate, 2), 'lower': round(lower, 2), 'upper': round(upper, 2)}
+        workload = node['config'].get('workload', {})
+        revisions = {side: workload.get(side, {}) for side in ('dev', 'base')}
         steps.append({'id': step.key, 'name': node['name'], 'kind': node['kind'], 'state': step.state, 'outcome': step.outcome, 'attempts': step.attempts,
-                      'message': step.message, 'outputs': step.outputs, 'history': step.history, 'url': url, 'worker': node['worker'], 'task': step.task_id})
-    return {'id': str(run.pk), 'state': run.state, 'version': run.version, 'profile': run.snapshot['training_profile'], 'steps': steps, 'message': run.message}
+                      'message': step.message, 'outputs': step.outputs, 'history': step.history, 'url': url, 'worker': node['worker'], 'task': step.task_id, 'elo': elo, 'revisions': revisions})
+    return {'id': str(run.pk), 'state': run.state, 'version': run.version, 'profile': run.snapshot['training_profile'], 'steps': steps, 'message': run.message, 'inputs': run.snapshot.get('input_values', {}), 'input_definitions': run.snapshot.get('run_inputs', []), 'report': run.snapshot.get('report', [])}
 
 
 @login_required(login_url='/login/')

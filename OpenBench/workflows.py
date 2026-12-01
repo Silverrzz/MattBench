@@ -31,7 +31,7 @@ TEST_FIELDS = ('book_name', 'dev_repo', 'dev_engine', 'dev_options', 'dev_networ
 
 
 def validate_definition(value, draft=False):
-    if not isinstance(value, dict) or set(value) - {'profile', 'engine', 'steps', 'edges', 'layout'}:
+    if not isinstance(value, dict) or set(value) - {'profile', 'engine', 'steps', 'edges', 'layout', 'run_inputs', 'report'}:
         raise ValidationError('Invalid workflow definition.')
     from OpenBench.training_profiles import resolve_profile
     resolve_profile(value.get('profile', 'standard'))
@@ -43,7 +43,7 @@ def validate_definition(value, draft=False):
     normalized = []
     keys = set()
     for step in steps:
-        if not isinstance(step, dict) or set(step) - {'id', 'name', 'kind', 'config', 'inputs', 'worker', 'join', 'retries', 'timeout_hours'}:
+        if not isinstance(step, dict) or set(step) - {'id', 'name', 'kind', 'config', 'inputs', 'worker', 'join', 'retries', 'timeout_hours', 'bindings'}:
             raise ValidationError('Invalid workflow step.')
         key = step.get('id', '')
         if not isinstance(key, str) or not re.fullmatch(r'[A-Za-z][A-Za-z0-9_-]{0,63}', key) or key in keys:
@@ -135,7 +135,10 @@ def validate_definition(value, draft=False):
             raise ValidationError('Invalid canvas position.')
     if not 0.15 <= viewport['zoom'] <= 2:
         raise ValidationError('Invalid canvas zoom.')
-    return {'profile': value.get('profile', 'standard'), 'engine': str(value.get('engine') or ''), 'steps': normalized, 'edges': connections, 'layout': {'nodes': positions, 'viewport': viewport}}
+    result = {'profile': value.get('profile', 'standard'), 'engine': str(value.get('engine') or ''), 'steps': normalized, 'edges': connections, 'layout': {'nodes': positions, 'viewport': viewport}, 'run_inputs': value.get('run_inputs', []), 'report': value.get('report', [])}
+    from OpenBench.workflow_io import validate
+    result['run_inputs'], result['report'] = validate(result)
+    return result
 
 
 def workload_snapshot(test):
@@ -147,10 +150,14 @@ def workload_snapshot(test):
 
 
 @transaction.atomic
-def start(workflow, user, identifier=None):
+def start(workflow, user, identifier=None, run_inputs=None):
     if workflow.owner_id != user.pk:
         raise ValidationError('Only the owner can run this workflow.')
     definition = validate_definition(workflow.definition)
+    from OpenBench.workflow_io import bind
+    input_values = bind(definition, run_inputs or {}, user)
+    definition = validate_definition(definition)
+    definition['input_values'] = input_values
     from OpenBench.training_profiles import resolve_profile
     definition['training_profile'] = resolve_profile(definition['profile'])
     from OpenBench.workflow_prepare import prepare

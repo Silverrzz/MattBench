@@ -40,6 +40,7 @@
         if (!saving) { feedback.textContent = snapshot() === saved ? (identifier ? 'Saved' : '') : 'Unsaved'; feedback.dataset.error = 'false'; }
     };
     function normalize() {
+        definition.run_inputs ||= []; definition.report ||= [];
         definition.layout ||= {nodes: {}, viewport: {x: 0, y: 0, zoom: 1}};
         definition.layout.nodes ||= {}; definition.layout.viewport ||= {x: 0, y: 0, zoom: 1};
         const levels = new Map(), columns = new Map();
@@ -194,6 +195,12 @@
     }
     function section(label) { const details = make('details'); details.append(make('summary', label)); body.append(details); return details; }
     const choices = (items, label) => [{id: '', name: label}, ...items];
+    const bindingFields = {
+        workload: {'engine': ['Engine', 'engine'], 'parameters.dev_branch': ['Candidate branch', 'branch', 'text'], 'parameters.base_branch': ['Baseline branch', 'branch', 'text'], 'parameters.dev_network': ['Candidate network', 'network'], 'parameters.base_network': ['Baseline network', 'network'], 'parameters.dev_options': ['Candidate options', 'text'], 'parameters.base_options': ['Baseline options', 'text'], 'parameters.dev_time_control': ['Candidate time control', 'text'], 'parameters.base_time_control': ['Baseline time control', 'text'], 'parameters.info': ['Description', 'text'], 'parameters.priority': ['Priority', 'integer'], 'parameters.workload_size': ['Workload size', 'integer'], 'parameters.test_max_games': ['Test game limit', 'integer'], 'parameters.datagen_max_games': ['Datagen game limit', 'integer']},
+        train: {'engine': ['Engine', 'engine'], 'schedule': ['Schedule', 'schedule'], 'training.name': ['Network name', 'text'], 'training.priority': ['Priority', 'integer'], 'training.workload_size': ['Workload size', 'integer'], 'training.wdl': ['WDL', 'number', 'integer']},
+        load_data: {'dataset': ['Dataset', 'dataset'], 'repo': ['Repository', 'text'], 'ref': ['Revision', 'branch', 'text']},
+        load_network: {'network': ['Network', 'network']}, upload: {'repo': ['Repository', 'text'], 'branch': ['Branch', 'branch', 'text']}, decision: {'value': ['Threshold', 'number', 'integer']},
+    };
     function select(value) { selection = value; inspector.hidden = value === null; for (const [id, item] of nodeElements) item.classList.toggle('is-selected', id === value); if (value !== null) renderInspector(); drawWires(); }
     function jsonField(root, label, value, update, validate = () => {}) {
         const wrapper = make('label', label, 'wf-field'), input = make('textarea'); input.setAttribute('aria-label', label); input.value = JSON.stringify(value, null, 2); input.spellcheck = false; input.rows = Math.min(14, input.value.split('\n').length + 1);
@@ -235,7 +242,29 @@
         if (selection === 'settings') {
             byId('inspector-title').textContent = 'Workflow defaults';
             field(body, 'Engine', definition.engine, value => { definition.engine = value; }, choices(data.engines, 'Choose when needed'));
-            field(body, 'Training profile', definition.profile, value => { definition.profile = value; for (const step of definition.steps) if (step.kind === 'train' && !step.config.profile && !('files' in step.config) && !step.config.schedule && step.config.schedule_mode !== 'saved') step.config.spec = structuredClone(data.schedule_defaults[value]); }, data.profiles); return;
+            field(body, 'Training profile', definition.profile, value => { definition.profile = value; for (const step of definition.steps) if (step.kind === 'train' && !step.config.profile && !('files' in step.config) && !step.config.schedule && step.config.schedule_mode !== 'saved') step.config.spec = structuredClone(data.schedule_defaults[value]); }, data.profiles);
+            const inputs = section('Run inputs');
+            for (const item of definition.run_inputs) {
+                const block = make('div', undefined, 'wf-field'); inputs.append(block);
+                field(block, 'Name', item.name, value => { item.name = value; });
+                field(block, 'Identifier', item.id, value => { const previous = item.id; item.id = value; for (const node of definition.steps) for (const key in node.bindings || {}) if (node.bindings[key] === previous) node.bindings[key] = value; });
+                field(block, 'Type', item.type, value => { item.type = value; renderInspector(); }, ['text', 'branch', 'integer', 'number', 'choice', 'engine', 'network', 'dataset', 'schedule'].map(id => ({id, name: id[0].toUpperCase() + id.slice(1)})));
+                field(block, 'Required', item.required !== false, value => { item.required = value; }, null, 'checkbox');
+                field(block, 'Default', item.default ?? '', value => { item.default = value; });
+                if (item.type === 'choice') field(block, 'Choices, one per line', (item.choices || []).join('\n'), value => { item.choices = value.split('\n').map(line => line.trim()).filter(Boolean); }, null, 'textarea');
+                const remove = make('button', 'Remove input', 'wf-danger'); remove.type = 'button'; remove.addEventListener('click', () => { remember(); definition.run_inputs = definition.run_inputs.filter(row => row !== item); for (const node of definition.steps) for (const key in node.bindings || {}) if (node.bindings[key] === item.id) delete node.bindings[key]; renderInspector(); changed(); }); block.append(remove);
+            }
+            const addInput = make('button', 'Add input', 'wf-button'); addInput.type = 'button'; addInput.addEventListener('click', () => { remember(); definition.run_inputs.push({id: 'input_' + crypto.randomUUID().slice(0, 8).replaceAll('-', ''), name: 'New input', type: 'text', required: true, default: '', choices: []}); renderInspector(); changed(); }); inputs.append(addInput);
+            const report = section('Run report');
+            for (const item of definition.report) {
+                const block = make('div', undefined, 'wf-field'); report.append(block);
+                field(block, 'Label', item.name, value => { item.name = value; });
+                field(block, 'Node', item.node, value => { item.node = value; }, choices(definition.steps.map(node => ({id: node.id, name: node.name})), 'Choose node'));
+                field(block, 'Value', item.field, value => { item.field = value; }, ['outcome', 'state', 'games', 'llr', 'elo', 'network', 'metrics', 'job', 'candidate_revision', 'baseline_revision'].map(id => ({id, name: ({llr: 'LLR', elo: 'Elo estimate', candidate_revision: 'Candidate revision', baseline_revision: 'Baseline revision'})[id] || id[0].toUpperCase() + id.slice(1)})));
+                const remove = make('button', 'Remove report field', 'wf-danger'); remove.type = 'button'; remove.addEventListener('click', () => { remember(); definition.report = definition.report.filter(row => row !== item); renderInspector(); changed(); }); block.append(remove);
+            }
+            const addReport = make('button', 'Add report field', 'wf-button'); addReport.type = 'button'; addReport.addEventListener('click', () => { remember(); definition.report.push({name: 'Result', node: definition.steps[0]?.id || '', field: 'outcome'}); renderInspector(); changed(); }); report.append(addReport);
+            return;
         }
         if (typeof selection === 'object' && selection) {
             byId('inspector-title').textContent = 'Connection';
@@ -252,6 +281,15 @@
         byId('inspector-title').textContent = types[step.kind].name;
         field(body, 'Name', step.name, value => { step.name = value; });
         const config = step.config, engine = config.engine || definition.engine, profileId = config.profile || definition.profile;
+        const bindings = bindingFields[['test', 'tune', 'datagen'].includes(step.kind) ? 'workload' : step.kind];
+        if (bindings && definition.run_inputs.length) {
+            const panel = section('Use run inputs');
+            for (const [path, [label, ...types]] of Object.entries(bindings)) {
+                const available = definition.run_inputs.filter(item => types.includes(item.type) || item.type === 'choice' && types.includes('text'));
+                if (!available.length) continue;
+                field(panel, label, step.bindings?.[path] || '', value => { step.bindings ||= {}; if (value) step.bindings[path] = value; else delete step.bindings[path]; }, choices(available.map(item => ({id: item.id, name: item.name})), 'Use node setting'));
+            }
+        }
         const profile = data.profiles.find(row => row.id === profileId), engineName = data.engines.find(row => String(row.id) === engine)?.name;
         if (step.kind === 'train') field(body, 'Engine', config.engine || '', value => { config.engine = value; renderInspector(); }, choices(data.engines, engineName ? 'Default · ' + engineName : 'Choose engine'));
         if (['datagen', 'test', 'tune'].includes(step.kind)) {
@@ -564,7 +602,7 @@
         if (!response.ok || result.error || response.redirected) throw new Error(result.error || 'Could not save. Check your connection and sign-in.'); return result;
     }
     const requestId = crypto.randomUUID();
-    async function save(run) {
+    async function save(run, runInputs = {}) {
         if (saving) return;
         if (!form.reportValidity()) return;
         name.value = name.value.trim() || 'Untitled workflow'; const submitted = snapshot(); saving = true; feedback.textContent = 'Saving…';
@@ -573,11 +611,28 @@
             const result = await request(identifier ? `/workflows/${identifier}/` : '/workflows/new/', {name: name.value, version, definition: structuredClone(definition)});
             identifier = result.id; version = result.version; saved = submitted; history.replaceState(null, '', result.url); feedback.textContent = snapshot() === saved ? 'Saved' : 'Unsaved'; feedback.dataset.error = 'false';
             if (run && snapshot() !== saved) throw Error('The workflow changed while saving. Save it again before running.');
-            if (run) { const result = await request(`/workflows/${identifier}/run/`, {version, request_id: requestId}); location.assign(result.url); }
+            if (run) { const result = await request(`/workflows/${identifier}/run/`, {version, request_id: requestId, inputs: runInputs}); location.assign(result.url); }
         } catch (error) { feedback.textContent = error.message; feedback.dataset.error = 'true'; }
         finally { saving = false; byId('save').disabled = false; byId('start').disabled = !definition.steps.length; }
     }
-    form.addEventListener('submit', event => { event.preventDefault(); save(false); }); byId('start').addEventListener('click', () => save(true));
+    const runDialog = byId('input-dialog'), runForm = byId('input-form'), runFields = byId('input-fields');
+    byId('input-close').addEventListener('click', () => runDialog.close());
+    byId('start').addEventListener('click', () => {
+        if (!definition.run_inputs.length) { save(true); return; }
+        runFields.replaceChildren();
+        for (const item of definition.run_inputs) {
+            const label = make('label', item.name, 'wf-field');
+            const options = item.type === 'choice' ? (item.choices || []).map(value => ({id: value, name: value})) : item.type === 'engine' ? data.engines : item.type === 'network' ? data.networks.map(row => ({id: row.sha256, name: row.name + ' · ' + row.engine})) : item.type === 'dataset' ? data.datasets : item.type === 'schedule' ? data.schedules : null;
+            const input = make(options ? 'select' : 'input'); input.name = item.id; input.required = item.required !== false;
+            if (options) input.append(...choices(options, 'Choose ' + item.name).map(option => new Option(option.name, String(option.id))));
+            else if (item.type === 'integer' || item.type === 'number') { input.type = 'number'; input.step = item.type === 'integer' ? '1' : 'any'; }
+            else input.type = 'text';
+            input.value = item.default ?? ''; label.append(input); runFields.append(label);
+        }
+        runDialog.showModal();
+    });
+    runForm.addEventListener('submit', event => { event.preventDefault(); if (!runForm.reportValidity()) return; const values = Object.fromEntries(new FormData(runForm)); runDialog.close(); save(true, values); });
+    form.addEventListener('submit', event => { event.preventDefault(); save(false); });
     window.addEventListener('beforeunload', event => { if (snapshot() !== saved || saving) { event.preventDefault(); event.returnValue = ''; } });
     new ResizeObserver(() => { updateCamera(); drawWires(); }).observe(canvas);
     renderNodes(); if (definition.steps.length && !hadLayout) { fit(); saved = snapshot(); }

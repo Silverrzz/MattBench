@@ -26,6 +26,28 @@
     }
     function render() {
         document.getElementById('workflow-state').textContent = data.state;
+        const inputSummary = document.getElementById('workflow-input-summary'), inputFields = document.getElementById('workflow-input-summary-fields');
+        inputSummary.hidden = !data.input_definitions?.length; inputFields.replaceChildren();
+        for (const input of data.input_definitions || []) {
+            const row = element('div', undefined, 'workflow-card');
+            row.append(element('strong', input.name), element('p', String(data.inputs?.[input.id] ?? 'Not set')));
+            inputFields.append(row);
+        }
+        const report = document.getElementById('workflow-report'), reportFields = document.getElementById('workflow-report-fields');
+        report.hidden = !data.report?.length; reportFields.replaceChildren();
+        for (const entry of data.report || []) {
+            const step = data.steps.find(row => row.id === entry.node), row = element('div', undefined, 'workflow-card');
+            row.append(element('strong', entry.name));
+            if (!step) row.append(element('p', 'Node unavailable'));
+            else if (entry.field === 'job' && step.url) { const link = element('a', 'Open job', 'button'); link.href = step.url; row.append(link); }
+            else {
+                const output = step.outputs || {}, metrics = output.artifacts?.metrics?.values || output.metrics || {};
+                const revision = entry.field === 'candidate_revision' ? step.revisions?.dev : entry.field === 'baseline_revision' ? step.revisions?.base : null;
+                const value = entry.field === 'state' ? step.state : entry.field === 'outcome' ? step.outcome : entry.field === 'elo' && step.elo ? `${step.elo.estimate} (${step.elo.lower} to ${step.elo.upper})` : entry.field === 'metrics' ? metrics : entry.field === 'network' ? output.network_name || output.network || output.artifacts?.network?.network_name : entry.field === 'games' || entry.field === 'llr' ? output[entry.field] ?? metrics[entry.field] : revision?.sha ? `${revision.name} · ${revision.sha}` : null;
+                row.append(element('p', value === null || value === undefined || value === '' ? 'Not available yet' : typeof value === 'object' ? JSON.stringify(value, null, 2) : String(value)));
+            }
+            reportFields.append(row);
+        }
         for (const button of runForm.querySelectorAll('[data-run-action]')) button.disabled = button.dataset.runAction === 'pause' ? data.state !== 'RUNNING' : button.dataset.runAction === 'resume' ? data.state !== 'PAUSED' : !['RUNNING', 'PAUSED'].includes(data.state);
         container.replaceChildren();
         for (const step of data.steps) {
