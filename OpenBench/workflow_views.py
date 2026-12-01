@@ -66,6 +66,7 @@ def editor(request, identifier=None, create=False):
     workers = [{'id': 'cpu:%d' % worker.pk, 'name': worker.info.get('machine_name') or 'CPU worker %d' % worker.pk} for worker in Machine.objects.filter(user=request.user).order_by('-updated')[:500]]
     workers += [{'id': 'gpu:' + str(worker.pk), 'name': worker.name + (' · CPU' if worker.info.get('backend') == 'cpu' else ' · GPU')} for worker in TrainingWorker.objects.filter(owner=request.user, enabled=True, machine__isnull=True)]
     from OpenBench.workflow_contracts import PORTS
+    from OpenBench.workflow_io import fields
     profile_rows = profiles()
     if not profile_rows:
         return redirect('/training/profiles/')
@@ -75,7 +76,7 @@ def editor(request, identifier=None, create=False):
         'profiles': [profile_data(profile) for profile in profile_rows], 'engines': [{'id': str(engine.pk), 'name': engine.name} for engine in engine_rows], 'schedules': schedules, 'workers': workers,
         'books': [{'id': book.name, 'name': book.name, 'variants': list(book.variants.values_list('name', flat=True))} for book in OpeningBook.objects.filter(enabled=True)],
         'networks': list(Network.objects.values('sha256', 'name', 'engine')),
-        'ports': PORTS, 'schedule_defaults': {profile['id']: default_spec(profile) for profile in profile_rows},
+        'ports': PORTS, 'setting_ports': {kind: fields(kind) for kind in KINDS}, 'schedule_defaults': {profile['id']: default_spec(profile) for profile in profile_rows},
         'datasets': [{'id': str(row.pk), 'name': row.name} for row in TrainingDataset.objects.filter(owner=request.user, archived=False)],
         'datagens': [{'id': row.pk, 'name': '#%d - %s' % (row.pk, row.info or row.dev_engine)} for row in Test.objects.filter(author=request.user.username, test_mode='DATAGEN', deleted=False).order_by('-pk')[:500]],
         'tunes': [{'id': row.pk, 'name': '#%d - %s' % (row.pk, row.info or row.dev_engine)} for row in Test.objects.filter(author=request.user.username, test_mode='SPSA', deleted=False).order_by('-pk')[:500]],
@@ -119,7 +120,8 @@ def run_data(run):
         revisions = {side: workload.get(side, {}) for side in ('dev', 'base')}
         steps.append({'id': step.key, 'name': node['name'], 'kind': node['kind'], 'state': step.state, 'outcome': step.outcome, 'attempts': step.attempts,
                       'message': step.message, 'outputs': step.outputs, 'history': step.history, 'url': url, 'worker': node['worker'], 'task': step.task_id, 'elo': elo, 'revisions': revisions})
-    return {'id': str(run.pk), 'state': run.state, 'version': run.version, 'profile': run.snapshot['training_profile'], 'steps': steps, 'message': run.message, 'inputs': run.snapshot.get('input_values', {}), 'input_definitions': run.snapshot.get('run_inputs', []), 'report': run.snapshot.get('report', [])}
+    outputs = [{'id': node['config']['identifier'], 'name': node['name'], 'node': node['id'], 'field': 'node_output', 'source': node.get('inputs', {}).get('value', {}).get('node')} for node in run.snapshot['steps'] if node['kind'] == 'workflow_output']
+    return {'id': str(run.pk), 'state': run.state, 'version': run.version, 'profile': run.snapshot['training_profile'], 'steps': steps, 'message': run.message, 'inputs': run.snapshot.get('input_values', {}), 'input_definitions': run.snapshot.get('input_definitions', run.snapshot.get('run_inputs', [])), 'report': [*run.snapshot.get('report', []), *outputs]}
 
 
 @login_required(login_url='/login/')

@@ -8,6 +8,8 @@ from django.core.exceptions import ValidationError
 
 TYPES = ('dataset', 'parameters', 'network', 'checkpoint', 'metrics', 'artifact')
 PORTS = {
+    'workflow_input': ({}, {'value': 'text'}),
+    'workflow_output': ({'value': 'text'}, {}),
     'datagen': ({'network': 'network?', 'parameters': 'parameters?', 'base_network': 'network?', 'base_parameters': 'parameters?'}, {'data': 'dataset', 'metrics': 'metrics'}),
     'load_data': ({}, {'data': 'dataset'}),
     'load_parameters': ({}, {'parameters': 'parameters'}),
@@ -31,6 +33,20 @@ DEFAULT_OUTPUT = {'datagen': 'data', 'upload': 'data', 'train': 'network', 'test
 
 def ports(node):
     inputs, outputs = copy.deepcopy(PORTS[node['kind']])
+    if node['kind'] == 'workflow_input':
+        outputs['value'] = 'text' if node.get('config', {}).get('type', 'text') == 'choice' else node.get('config', {}).get('type', 'text')
+    elif node['kind'] == 'workflow_output':
+        inputs['value'] = node.get('config', {}).get('type', 'text')
+    else:
+        from OpenBench.workflow_io import fields
+        for name, kinds in fields(node['kind']).items():
+            if name in ('parameters.dev_network', 'parameters.base_network', 'dataset', 'network'):
+                continue
+            inputs['setting_' + name.replace('.', '__')] = kinds[0] + '?'
+    if node['kind'] != 'workflow_output':
+        outputs['outcome'] = 'text'
+    if node['kind'] == 'test':
+        outputs.update(games='integer', llr='number', elo='number', candidate_revision='branch', baseline_revision='branch')
     if node['kind'] == 'train' and node.get('config', {}).get('stage_inputs'):
         inputs.pop('dataset')
         for stage in training_stages(node):
@@ -88,7 +104,7 @@ def ref(value, nodes, input_type):
         raise ValidationError('Choose an existing output port.')
     actual = ports(nodes[value['node']])[1][value['port']]
     expected = input_type.removesuffix('?').removesuffix('[]')
-    if actual != expected and expected != 'artifact':
+    if actual != expected and expected != 'artifact' and not (actual == 'text' and expected == 'branch') and not (actual == 'integer' and expected == 'number'):
         raise ValidationError('Connect compatible asset types: %s cannot supply %s.' % (actual, expected))
     return value
 

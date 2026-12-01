@@ -154,15 +154,24 @@ def start(workflow, user, identifier=None, run_inputs=None):
     if workflow.owner_id != user.pk:
         raise ValidationError('Only the owner can run this workflow.')
     definition = validate_definition(workflow.definition)
-    from OpenBench.workflow_io import bind
+    from OpenBench.workflow_io import bind, bind_connections, node_inputs
+    input_definitions = [*definition['run_inputs'], *node_inputs(definition)]
+    original_inputs = definition['run_inputs']
+    definition['run_inputs'] = input_definitions
     input_values = bind(definition, run_inputs or {}, user)
+    definition['run_inputs'] = original_inputs
+    bind_connections(definition, input_values)
     definition = validate_definition(definition)
     definition['input_values'] = input_values
+    definition['input_definitions'] = input_definitions
     from OpenBench.training_profiles import resolve_profile
     definition['training_profile'] = resolve_profile(definition['profile'])
     from OpenBench.workflow_prepare import prepare
+    from OpenBench.workflow_io import has_deferred_settings
+    nodes = {node['id']: node for node in definition['steps']}
     for node in definition['steps']:
-        prepare(node, definition, user)
+        if not has_deferred_settings(node, nodes):
+            prepare(node, definition, user)
     run = WorkflowRun.objects.create(**({"id": identifier} if identifier else {}), workflow=workflow, owner=user, version=workflow.version, snapshot=definition)
     WorkflowStep.objects.bulk_create([WorkflowStep(run=run, key=node['id']) for node in definition['steps']])
     from OpenBench.models import WorkflowAssetPin
@@ -218,7 +227,42 @@ def imported_network(artifact, step):
 def launch(step, node, outputs):
     config, run = node['config'], step.run
     inputs = asset_inputs(node, outputs)
-    if node['kind'] in ('datagen', 'test', 'tune'):
+    from OpenBench.workflow_io import bind_runtime_settings, has_deferred_settings
+    nodes = {item['id']: item for item in run.snapshot['steps']}
+    if has_deferred_settings(node, nodes):
+        bind_runtime_settings(node, inputs)
+        from OpenBench.workflow_prepare import prepare
+        prepare(node, run.snapshot, run.owner)
+        allowed = ports(node)[0]
+        if any(name not in allowed for name in node['inputs']):
+            raise ValidationError('The selected schedule changed the available inputs. Review the workflow connections.')
+        current = WorkflowRun.objects.select_for_update().get(pk=run.pk)
+        for index, item in enumerate(current.snapshot['steps']):
+            if item['id'] == node['id']:
+                current.snapshot['steps'][index] = copy.deepcopy(node)
+                break
+        current.save(update_fields=['snapshot'])
+    if node['kind'] == 'workflow_input':
+        kind = config.get('type', 'text')
+        value = run.snapshot['input_values'][config['identifier']]
+        if value is None:
+            publish(step, value={'type': 'text' if kind == 'choice' else kind, 'value': None})
+            finish(step, 'completed')
+        else:
+            if kind == 'network':
+                from OpenBench.workflow_assets import network_source
+                asset = network_source({'network': value})
+            elif kind == 'dataset':
+                from OpenBench.workflow_assets import dataset_source
+                asset = dataset_source({'provider': 'registry', 'dataset': value}, run.owner)
+            else:
+                asset = {'type': 'text' if kind == 'choice' else kind, 'value': value}
+            publish(step, value=asset)
+            finish(step, 'completed')
+    elif node['kind'] == 'workflow_output':
+        publish(step, value=inputs['value'])
+        finish(step, 'completed')
+    elif node['kind'] in ('datagen', 'test', 'tune'):
         values = copy.deepcopy(config['workload'])
         for side in ('dev', 'base'):
             values[side] = Engine.objects.create(**{**values[side], 'bench': 0})
@@ -341,6 +385,7 @@ def finish(step, outcome, message=''):
     step.state, step.outcome = 'COMPLETED', outcome
     step.finished = timezone.now()
     step.message = message
+    publish(step, outcome={'type': 'text', 'value': outcome})
 
 
 def poll(step, node):
@@ -369,6 +414,12 @@ def poll(step, node):
             step.outputs = {'test': test.pk, 'games': test.games, 'llr': test.currentllr}
             if node['kind'] == 'test':
                 step.outputs.update(network=test.dev_network, network_name=test.dev_netname)
+                result = {'games': {'type': 'integer', 'value': test.games}, 'llr': {'type': 'number', 'value': test.currentllr}, 'candidate_revision': {'type': 'branch', 'value': test.dev.sha}, 'baseline_revision': {'type': 'branch', 'value': test.base.sha}}
+                if test.games >= 2:
+                    from OpenBench.stats import Elo
+                    lower, estimate, upper = Elo(test.results())
+                    result['elo'] = {'type': 'number', 'value': estimate, 'lower': lower, 'upper': upper}
+                publish(step, **result)
             publish(step, metrics={'type': 'metrics', 'values': {'games': test.games, 'llr': test.currentllr}})
             if node['kind'] == 'datagen':
                 publish(step, data={'type': 'dataset', 'sources': [{'provider': 'datagen', 'workload': test.pk}]})

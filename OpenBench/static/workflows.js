@@ -43,8 +43,11 @@
             else {
                 const output = step.outputs || {}, metrics = output.artifacts?.metrics?.values || output.metrics || {};
                 const revision = entry.field === 'candidate_revision' ? step.revisions?.dev : entry.field === 'baseline_revision' ? step.revisions?.base : null;
-                const value = entry.field === 'state' ? step.state : entry.field === 'outcome' ? step.outcome : entry.field === 'elo' && step.elo ? `${step.elo.estimate} (${step.elo.lower} to ${step.elo.upper})` : entry.field === 'metrics' ? metrics : entry.field === 'network' ? output.network_name || output.network || output.artifacts?.network?.network_name : entry.field === 'games' || entry.field === 'llr' ? output[entry.field] ?? metrics[entry.field] : revision?.sha ? `${revision.name} · ${revision.sha}` : null;
+                const asset = output.artifacts?.value;
+                const value = entry.field === 'node_output' ? (asset?.lower !== undefined && asset?.upper !== undefined ? `${Number(asset.value).toFixed(2)} (${Number(asset.lower).toFixed(2)} to ${Number(asset.upper).toFixed(2)})` : asset?.value ?? asset?.network_name ?? asset?.network ?? asset?.values ?? (asset?.sources ? `${asset.sources.length} dataset source(s)` : asset?.checkpoint ? `Checkpoint ${asset.checkpoint}` : asset?.files ? `${asset.files.length} file(s)` : null)) : entry.field === 'state' ? step.state : entry.field === 'outcome' ? step.outcome : entry.field === 'elo' && step.elo ? `${step.elo.estimate} (${step.elo.lower} to ${step.elo.upper})` : entry.field === 'metrics' ? metrics : entry.field === 'network' ? output.network_name || output.network || output.artifacts?.network?.network_name : entry.field === 'games' || entry.field === 'llr' ? output[entry.field] ?? metrics[entry.field] : revision?.sha ? `${revision.name} · ${revision.sha}` : null;
                 row.append(element('p', value === null || value === undefined || value === '' ? 'Not available yet' : typeof value === 'object' ? JSON.stringify(value, null, 2) : String(value)));
+                const upstream = data.steps.find(candidate => candidate.id === entry.source);
+                if (upstream?.url) { const link = element('a', 'Open source job', 'button'); link.href = upstream.url; row.append(link); }
             }
             reportFields.append(row);
         }

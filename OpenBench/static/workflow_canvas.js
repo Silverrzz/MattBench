@@ -8,6 +8,8 @@
     const feedback = byId('feedback'), name = byId('name');
     const token = form.querySelector('[name=csrfmiddlewaretoken]').value;
     const types = {
+        workflow_input: {name: 'Workflow input', icon: 'arrow-right-to-bracket', color: '#90b9d1', detail: 'Ask for a value when starting a run'},
+        workflow_output: {name: 'Workflow output', icon: 'flag-checkered', color: '#d8b683', detail: 'Add a connected value to the report'},
         load_data: {name: 'Load data', icon: 'folder-open', color: '#8cbab5', detail: 'Repository, dataset or workload'},
         load_parameters: {name: 'Load SPSA parameters', icon: 'sliders', color: '#c4ab84', detail: 'Tune results or parameter values'},
         load_network: {name: 'Load network', icon: 'microchip', color: '#d6b57e', detail: 'A registered network'},
@@ -89,7 +91,7 @@
     }
     const find = id => definition.steps.find(step => step.id === id);
     const assetNames = {base_network: 'Baseline net', base_parameters: 'Baseline params', data: 'Data', dataset: 'Data', network: 'Network', checkpoint: 'Checkpoint', parameters: 'Parameters', metrics: 'Metrics', source: 'Metrics', artifact: 'Artifact', training: 'Training', validation: 'Validation', matched: 'Matched', remaining: 'Remaining'};
-    const assetColors = {dataset: '#8cbab5', parameters: '#c4ab84', network: '#d6b57e', checkpoint: '#b9a1d2', metrics: '#9db4df', artifact: '#adb2be'};
+    const assetColors = {dataset: '#8cbab5', parameters: '#c4ab84', network: '#d6b57e', checkpoint: '#b9a1d2', metrics: '#9db4df', artifact: '#adb2be', text: '#9bbacb', branch: '#9bbacb', integer: '#b7a5d7', number: '#b7a5d7', engine: '#d6b57e', schedule: '#a7aec6'};
     function stagePort(stage) { return stage.start == null ? 'dataset_all' : `dataset_${stage.start}_${stage.end}`; }
     function trainingStages(step) {
         const config = step.config;
@@ -99,14 +101,25 @@
     }
     function ports(step, direction) {
         if (step.kind === 'task') return step.config[direction === 0 ? 'inputs' : 'outputs'] || data.ports.task[direction];
+        if (step.kind === 'workflow_input') return direction ? {value: step.config.type === 'choice' ? 'text' : step.config.type || 'text', outcome: 'text'} : {};
+        if (step.kind === 'workflow_output') return direction ? {} : {value: step.config.type || 'text'};
+        const result = {...data.ports[step.kind][direction]};
         if (step.kind === 'train' && direction === 0 && step.config.stage_inputs) {
-            const result = {...data.ports.train[0]}; delete result.dataset;
+            delete result.dataset;
             for (const stage of trainingStages(step)) result[stagePort(stage)] = 'dataset?';
-            return result;
         }
-        return data.ports[step.kind][direction];
+        if (!direction) for (const [path, kinds] of Object.entries(data.setting_ports[step.kind] || {})) {
+            if (['parameters.dev_network', 'parameters.base_network', 'dataset', 'network'].includes(path)) continue;
+            result['setting_' + path.replaceAll('.', '__')] = kinds[0] + '?';
+        }
+        else {
+            result.outcome = 'text';
+            if (step.kind === 'test') Object.assign(result, {games: 'integer', llr: 'number', elo: 'number', candidate_revision: 'branch', baseline_revision: 'branch'});
+        }
+        return result;
     }
     const baseType = kind => kind.replace('?', '').replace('[]', '');
+    const compatibleTypes = (source, target) => source === target || target === 'artifact' || source === 'text' && target === 'branch' || source === 'integer' && target === 'number';
     function outcomes(step) { return [...new Set([...(['test', 'decision', 'approval'].includes(step.kind) ? ['pass', 'fail'] : ['completed']), ...definition.edges.filter(edge => edge.from === step.id && !edge.output).flatMap(edge => edge.on), ...(step.config.outcome_ports || [])])]; }
     function summary(step) {
         if (step.kind === 'datagen') return `${Number(step.config.parameters?.datagen_max_games || step.config.games || 10000000).toLocaleString()} games`;
@@ -163,7 +176,8 @@
                 const column = make('div', undefined, direction ? 'wf-socket-outputs' : 'wf-socket-inputs');
                 for (const [key, kind] of Object.entries(ports(step, direction))) {
                     const stageIndex = step.kind === 'train' && direction === 0 ? trainingStages(step).findIndex(stage => stagePort(stage) === key) : -1;
-                    const slot = make('div', (stageIndex >= 0 ? `Stage ${stageIndex + 1} data` : assetNames[key] || key) + (kind.includes('[]') ? ' +' : ''), 'wf-socket'); slot.style.setProperty('--asset-color', assetColors[baseType(kind)]);
+                    const settingsLabel = ({setting_parameters__dev_branch: 'Candidate branch', setting_parameters__base_branch: 'Baseline branch', setting_parameters__dev_options: 'Candidate options', setting_parameters__base_options: 'Baseline options', setting_training__name: 'Network name', setting_training__priority: 'Priority', setting_training__workload_size: 'Workload size', setting_training__wdl: 'WDL', setting_engine: 'Engine', setting_schedule: 'Schedule'})[key];
+                    const slot = make('div', (stageIndex >= 0 ? `Stage ${stageIndex + 1} data` : settingsLabel || assetNames[key] || key.replace('setting_parameters__', '').replaceAll('_', ' ')) + (kind.includes('[]') ? ' +' : ''), 'wf-socket'); slot.style.setProperty('--asset-color', assetColors[baseType(kind)] || '#adb2be');
                     const port = make('button', undefined, 'wf-port'); port.type = 'button'; port.dataset[direction ? 'output' : 'input'] = key;
                     port.setAttribute('aria-label', `${step.name}: ${direction ? 'output' : 'input'} ${key}`); port.title = baseType(kind) + (kind.endsWith('?') ? ' · optional' : '');
                     port.addEventListener('click', event => { if (direction && event.detail === 0) { armed = {id: step.id, output: key}; canvas.classList.add('is-connecting'); } else if (!direction && armed) connect(armed.id, step.id, armed.output, key); }); slot.append(port); column.append(slot);
@@ -195,12 +209,6 @@
     }
     function section(label) { const details = make('details'); details.append(make('summary', label)); body.append(details); return details; }
     const choices = (items, label) => [{id: '', name: label}, ...items];
-    const bindingFields = {
-        workload: {'engine': ['Engine', 'engine'], 'parameters.dev_branch': ['Candidate branch', 'branch', 'text'], 'parameters.base_branch': ['Baseline branch', 'branch', 'text'], 'parameters.dev_network': ['Candidate network', 'network'], 'parameters.base_network': ['Baseline network', 'network'], 'parameters.dev_options': ['Candidate options', 'text'], 'parameters.base_options': ['Baseline options', 'text'], 'parameters.dev_time_control': ['Candidate time control', 'text'], 'parameters.base_time_control': ['Baseline time control', 'text'], 'parameters.info': ['Description', 'text'], 'parameters.priority': ['Priority', 'integer'], 'parameters.workload_size': ['Workload size', 'integer'], 'parameters.test_max_games': ['Test game limit', 'integer'], 'parameters.datagen_max_games': ['Datagen game limit', 'integer']},
-        train: {'engine': ['Engine', 'engine'], 'schedule': ['Schedule', 'schedule'], 'training.name': ['Network name', 'text'], 'training.priority': ['Priority', 'integer'], 'training.workload_size': ['Workload size', 'integer'], 'training.wdl': ['WDL', 'number', 'integer']},
-        load_data: {'dataset': ['Dataset', 'dataset'], 'repo': ['Repository', 'text'], 'ref': ['Revision', 'branch', 'text']},
-        load_network: {'network': ['Network', 'network']}, upload: {'repo': ['Repository', 'text'], 'branch': ['Branch', 'branch', 'text']}, decision: {'value': ['Threshold', 'number', 'integer']},
-    };
     function select(value) { selection = value; inspector.hidden = value === null; for (const [id, item] of nodeElements) item.classList.toggle('is-selected', id === value); if (value !== null) renderInspector(); drawWires(); }
     function jsonField(root, label, value, update, validate = () => {}) {
         const wrapper = make('label', label, 'wf-field'), input = make('textarea'); input.setAttribute('aria-label', label); input.value = JSON.stringify(value, null, 2); input.spellcheck = false; input.rows = Math.min(14, input.value.split('\n').length + 1);
@@ -243,27 +251,6 @@
             byId('inspector-title').textContent = 'Workflow defaults';
             field(body, 'Engine', definition.engine, value => { definition.engine = value; }, choices(data.engines, 'Choose when needed'));
             field(body, 'Training profile', definition.profile, value => { definition.profile = value; for (const step of definition.steps) if (step.kind === 'train' && !step.config.profile && !('files' in step.config) && !step.config.schedule && step.config.schedule_mode !== 'saved') step.config.spec = structuredClone(data.schedule_defaults[value]); }, data.profiles);
-            const inputs = section('Run inputs');
-            for (const item of definition.run_inputs) {
-                const block = make('div', undefined, 'wf-field'); inputs.append(block);
-                field(block, 'Name', item.name, value => { item.name = value; });
-                field(block, 'Identifier', item.id, value => { const previous = item.id; item.id = value; for (const node of definition.steps) for (const key in node.bindings || {}) if (node.bindings[key] === previous) node.bindings[key] = value; });
-                field(block, 'Type', item.type, value => { item.type = value; renderInspector(); }, ['text', 'branch', 'integer', 'number', 'choice', 'engine', 'network', 'dataset', 'schedule'].map(id => ({id, name: id[0].toUpperCase() + id.slice(1)})));
-                field(block, 'Required', item.required !== false, value => { item.required = value; }, null, 'checkbox');
-                field(block, 'Default', item.default ?? '', value => { item.default = value; });
-                if (item.type === 'choice') field(block, 'Choices, one per line', (item.choices || []).join('\n'), value => { item.choices = value.split('\n').map(line => line.trim()).filter(Boolean); }, null, 'textarea');
-                const remove = make('button', 'Remove input', 'wf-danger'); remove.type = 'button'; remove.addEventListener('click', () => { remember(); definition.run_inputs = definition.run_inputs.filter(row => row !== item); for (const node of definition.steps) for (const key in node.bindings || {}) if (node.bindings[key] === item.id) delete node.bindings[key]; renderInspector(); changed(); }); block.append(remove);
-            }
-            const addInput = make('button', 'Add input', 'wf-button'); addInput.type = 'button'; addInput.addEventListener('click', () => { remember(); definition.run_inputs.push({id: 'input_' + crypto.randomUUID().slice(0, 8).replaceAll('-', ''), name: 'New input', type: 'text', required: true, default: '', choices: []}); renderInspector(); changed(); }); inputs.append(addInput);
-            const report = section('Run report');
-            for (const item of definition.report) {
-                const block = make('div', undefined, 'wf-field'); report.append(block);
-                field(block, 'Label', item.name, value => { item.name = value; });
-                field(block, 'Node', item.node, value => { item.node = value; }, choices(definition.steps.map(node => ({id: node.id, name: node.name})), 'Choose node'));
-                field(block, 'Value', item.field, value => { item.field = value; }, ['outcome', 'state', 'games', 'llr', 'elo', 'network', 'metrics', 'job', 'candidate_revision', 'baseline_revision'].map(id => ({id, name: ({llr: 'LLR', elo: 'Elo estimate', candidate_revision: 'Candidate revision', baseline_revision: 'Baseline revision'})[id] || id[0].toUpperCase() + id.slice(1)})));
-                const remove = make('button', 'Remove report field', 'wf-danger'); remove.type = 'button'; remove.addEventListener('click', () => { remember(); definition.report = definition.report.filter(row => row !== item); renderInspector(); changed(); }); block.append(remove);
-            }
-            const addReport = make('button', 'Add report field', 'wf-button'); addReport.type = 'button'; addReport.addEventListener('click', () => { remember(); definition.report.push({name: 'Result', node: definition.steps[0]?.id || '', field: 'outcome'}); renderInspector(); changed(); }); report.append(addReport);
             return;
         }
         if (typeof selection === 'object' && selection) {
@@ -281,14 +268,17 @@
         byId('inspector-title').textContent = types[step.kind].name;
         field(body, 'Name', step.name, value => { step.name = value; });
         const config = step.config, engine = config.engine || definition.engine, profileId = config.profile || definition.profile;
-        const bindings = bindingFields[['test', 'tune', 'datagen'].includes(step.kind) ? 'workload' : step.kind];
-        if (bindings && definition.run_inputs.length) {
-            const panel = section('Use run inputs');
-            for (const [path, [label, ...types]] of Object.entries(bindings)) {
-                const available = definition.run_inputs.filter(item => types.includes(item.type) || item.type === 'choice' && types.includes('text'));
-                if (!available.length) continue;
-                field(panel, label, step.bindings?.[path] || '', value => { step.bindings ||= {}; if (value) step.bindings[path] = value; else delete step.bindings[path]; }, choices(available.map(item => ({id: item.id, name: item.name})), 'Use node setting'));
+        if (step.kind === 'workflow_input' || step.kind === 'workflow_output') {
+            field(body, 'Identifier', config.identifier || '', value => { config.identifier = value; });
+            const inputTypes = ['text', 'branch', 'integer', 'number', 'choice', 'engine', 'network', 'dataset', 'schedule'];
+            const outputTypes = ['text', 'branch', 'integer', 'number', 'engine', 'network', 'dataset', 'schedule', 'parameters', 'checkpoint', 'metrics', 'artifact'];
+            field(body, 'Value type', config.type || 'text', value => { config.type = value; renderInspector(); }, (step.kind === 'workflow_input' ? inputTypes : outputTypes).map(id => ({id, name: id[0].toUpperCase() + id.slice(1)})));
+            if (step.kind === 'workflow_input') {
+                field(body, 'Required', config.required !== false, value => { config.required = value; }, null, 'checkbox');
+                field(body, 'Default value', config.default ?? '', value => { config.default = value; });
+                if (config.type === 'choice') field(body, 'Choices, one per line', (config.choices || []).join('\n'), value => { config.choices = value.split('\n').map(line => line.trim()).filter(Boolean); }, null, 'textarea');
             }
+            body.append(make('p', step.kind === 'workflow_input' ? 'This value is requested when the workflow starts.' : 'The connected value appears in the run report.', 'wf-inline-note'));
         }
         const profile = data.profiles.find(row => row.id === profileId), engineName = data.engines.find(row => String(row.id) === engine)?.name;
         if (step.kind === 'train') field(body, 'Engine', config.engine || '', value => { config.engine = value; renderInspector(); }, choices(data.engines, engineName ? 'Default · ' + engineName : 'Choose engine'));
@@ -473,15 +463,15 @@
         if (!source || !target || (control ? !outcomes(source).includes(output.slice(1)) : !ports(source, 1)[output])) { resetInteraction(); drawWires(); return; }
         if (from === to || ancestors(from).has(to)) { feedback.textContent = 'Connections cannot form a loop.'; feedback.dataset.error = 'true'; return; }
         if (!input) {
-            const compatible = Object.entries(ports(target, 0)).filter(([key, kind]) => baseType(kind) === ports(source, 1)[output] || baseType(kind) === 'artifact');
+            const compatible = Object.entries(ports(target, 0)).filter(([key, kind]) => compatibleTypes(ports(source, 1)[output], baseType(kind)));
             input = control ? '@control' : compatible.length === 1 ? compatible[0][0] : null;
         }
-        if (!input || control && input !== '@control' || !control && (!ports(target, 0)[input] || baseType(ports(target, 0)[input]) !== 'artifact' && ports(source, 1)[output] !== baseType(ports(target, 0)[input]))) { feedback.textContent = 'Connect to an input with a matching asset type.'; feedback.dataset.error = 'true'; return; }
+        if (!input || control && input !== '@control' || !control && (!ports(target, 0)[input] || !compatibleTypes(ports(source, 1)[output], baseType(ports(target, 0)[input])))) { feedback.textContent = 'Connect to an input with a matching value type.'; feedback.dataset.error = 'true'; return; }
         const existing = definition.edges.find(edge => edge.from === from && edge.to === to && (control ? !edge.output : edge.output === output && edge.input === input));
         if (existing && (!control || existing.on.includes(output.slice(1)))) { resetInteraction(); renderNodes(); select(to); return; }
         if (!control && !ports(target, 0)[input].includes('[]') && definition.edges.some(edge => edge.to === to && edge.input === input)) { feedback.textContent = 'This input already has a source. Use Merge datasets to combine data.'; return; }
         if (record) remember();
-        const on = control ? [output.slice(1)] : ['test', 'decision', 'approval'].includes(source.kind) ? ['pass'] : ['completed'];
+        const on = control ? [output.slice(1)] : target.kind === 'workflow_output' ? Object.keys(outcomeNames) : ['test', 'decision', 'approval'].includes(source.kind) ? ['pass'] : ['completed'];
         if (existing) existing.on.push(...on); else definition.edges.push({from, to, on, ...(!control ? {output, input} : {})});
         inferInputs(); resetInteraction(); renderNodes(); select(to);
     }
@@ -513,7 +503,7 @@
         const id = 'step-' + crypto.randomUUID().slice(0, 8), rect = canvas.getBoundingClientRect(), previous = typeof selection === 'string' ? definition.layout.nodes[selection] : null;
         const position = insertion ? {x: insertion.x - 118, y: insertion.y - 60} : previous ? {x: previous.x + 330, y: previous.y} : point(rect.left + rect.width * .4 - 118, rect.top + rect.height * .4 - 60);
         while (Object.values(definition.layout.nodes).some(p => Math.abs(p.x - position.x) < 280 && Math.abs(p.y - position.y) < 220)) { position.x += 330; }
-        const config = structuredClone(({datagen: {games: 10000000, parameters: {}}, test: {control: 'stc', parameters: {}}, tune: {parameters: {}}, train: {spec: data.schedule_defaults[definition.profile], stage_inputs: true}, upload: {private: true}, decision: {field: 'loss', operator: 'lt', value: 0}, task: {commands: [], inputs: {data: 'artifact[]?'}, outputs: {artifact: 'artifact'}, files: {artifact: 'outputs/*'}}})[kind] || {});
+        const config = structuredClone(({workflow_input: {identifier: 'input_' + crypto.randomUUID().slice(0, 8), type: 'text', required: true}, workflow_output: {identifier: 'output_' + crypto.randomUUID().slice(0, 8), type: 'text'}, datagen: {games: 10000000, parameters: {}}, test: {control: 'stc', parameters: {}}, tune: {parameters: {}}, train: {spec: data.schedule_defaults[definition.profile], stage_inputs: true}, upload: {private: true}, decision: {field: 'loss', operator: 'lt', value: 0}, task: {commands: [], inputs: {data: 'artifact[]?'}, outputs: {artifact: 'artifact'}, files: {artifact: 'outputs/*'}}})[kind] || {});
         definition.steps.push({id, name: types[kind].name, kind, config, inputs: {}, worker: {}, join: 'all', retries: 0, timeout_hours: 168}); definition.layout.nodes[id] = position;
         closePalette(); renderNodes(); select(id);
         const right = position.x * camera().zoom + camera().x + 280; if (right > rect.width - 340) camera().x -= right - rect.width + 340;
@@ -618,9 +608,10 @@
     const runDialog = byId('input-dialog'), runForm = byId('input-form'), runFields = byId('input-fields');
     byId('input-close').addEventListener('click', () => runDialog.close());
     byId('start').addEventListener('click', () => {
-        if (!definition.run_inputs.length) { save(true); return; }
+        const runInputs = [...definition.run_inputs, ...definition.steps.filter(step => step.kind === 'workflow_input').map(step => ({id: step.config.identifier, name: step.name, type: step.config.type || 'text', required: step.config.required !== false, default: step.config.default, choices: step.config.choices || []}))];
+        if (!runInputs.length) { save(true); return; }
         runFields.replaceChildren();
-        for (const item of definition.run_inputs) {
+        for (const item of runInputs) {
             const label = make('label', item.name, 'wf-field');
             const options = item.type === 'choice' ? (item.choices || []).map(value => ({id: value, name: value})) : item.type === 'engine' ? data.engines : item.type === 'network' ? data.networks.map(row => ({id: row.sha256, name: row.name + ' · ' + row.engine})) : item.type === 'dataset' ? data.datasets : item.type === 'schedule' ? data.schedules : null;
             const input = make(options ? 'select' : 'input'); input.name = item.id; input.required = item.required !== false;

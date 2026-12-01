@@ -15,6 +15,11 @@ WORKLOAD_FIELDS = {
     'test_max_games': ('integer',), 'datagen_max_games': ('integer',),
 }
 REPORT_FIELDS = ('outcome', 'state', 'games', 'llr', 'elo', 'network', 'metrics', 'job', 'candidate_revision', 'baseline_revision')
+OUTPUT_TYPES = ('text', 'branch', 'integer', 'number', 'engine', 'network', 'dataset', 'schedule', 'parameters', 'checkpoint', 'metrics', 'artifact')
+
+
+def node_inputs(definition):
+    return [{'id': node['config'].get('identifier', ''), 'name': node['name'], 'type': node['config'].get('type', 'text'), 'required': node['config'].get('required', True), 'default': node['config'].get('default', ''), 'choices': node['config'].get('choices', [])} for node in definition['steps'] if node['kind'] == 'workflow_input']
 
 
 def fields(kind):
@@ -39,7 +44,7 @@ def validate(definition):
     if not isinstance(inputs, list) or len(inputs) > 64 or not isinstance(reports, list) or len(reports) > 64:
         raise ValidationError('Use at most 64 workflow inputs and report fields.')
     names = {}
-    for item in inputs:
+    for item in [*inputs, *node_inputs(definition)]:
         if not isinstance(item, dict) or set(item) - {'id', 'name', 'type', 'required', 'default', 'choices'}:
             raise ValidationError('Invalid workflow input.')
         key, name, kind = item.get('id'), item.get('name'), item.get('type')
@@ -51,7 +56,13 @@ def validate(definition):
         if not isinstance(choices, list) or len(choices) > 100 or any(not isinstance(c, str) or not c or len(c) > 256 for c in choices) or len(set(choices)) != len(choices) or kind == 'choice' and not choices:
             raise ValidationError('Choice inputs need unique, nonempty options.')
         names[key] = item
+    output_names = set()
     for node in definition['steps']:
+        if node['kind'] == 'workflow_output':
+            identifier = node['config'].get('identifier', '')
+            if not isinstance(identifier, str) or not re.fullmatch(r'[a-z][a-z0-9_]{0,63}', identifier) or identifier in output_names or node['config'].get('type', 'text') not in OUTPUT_TYPES:
+                raise ValidationError('Choose a valid identifier and type for ' + node['name'] + '.')
+            output_names.add(identifier)
         bindings = node.get('bindings', {})
         if not isinstance(bindings, dict):
             raise ValidationError('Invalid workflow input bindings.')
@@ -61,11 +72,58 @@ def validate(definition):
         for field, key in bindings.items():
             if field not in allowed or key not in names or names[key]['type'] not in allowed[field] and not (names[key]['type'] == 'choice' and 'text' in allowed[field]):
                 raise ValidationError('Choose a compatible workflow input for ' + node['name'] + '.')
+    nodes = {node['id']: node for node in definition['steps']}
+    for edge in definition.get('edges', []):
+        source = nodes[edge['from']]
+        if source['kind'] == 'workflow_input' and source['config'].get('type') in ('network', 'dataset') and source['config'].get('required', True) is False:
+            raise ValidationError('A connected network or dataset input must be required.')
     keys = {node['id'] for node in definition['steps']}
     for report in reports:
         if not isinstance(report, dict) or set(report) != {'name', 'node', 'field'} or not isinstance(report['name'], str) or not report['name'].strip() or len(report['name']) > 128 or report['node'] not in keys or report['field'] not in REPORT_FIELDS:
             raise ValidationError('Choose a name, node and supported value for every report field.')
     return copy.deepcopy(inputs), copy.deepcopy(reports)
+
+
+def bind_connections(definition, values):
+    nodes = {node['id']: node for node in definition['steps']}
+    for node in definition['steps']:
+        for port, reference in node.get('inputs', {}).items():
+            if not port.startswith('setting_'):
+                continue
+            source = nodes[reference['node']]
+            if source['kind'] != 'workflow_input' or reference['port'] != 'value':
+                continue
+            value = values[source['config']['identifier']]
+            if value is None:
+                continue
+            path = port.removeprefix('setting_').replace('__', '.')
+            target = node['config']
+            for part in path.split('.')[:-1]:
+                target = target.setdefault(part, {})
+            target[path.split('.')[-1]] = value
+            if path == 'schedule':
+                node['config'].pop('spec', None)
+                node['config'].pop('files', None)
+                node['config']['schedule_mode'] = 'saved'
+
+
+def has_deferred_settings(node, nodes):
+    return any(port.startswith('setting_') and (nodes[reference['node']]['kind'] != 'workflow_input' or reference['port'] != 'value') for port, reference in node.get('inputs', {}).items())
+
+
+def bind_runtime_settings(node, inputs):
+    for port, asset in inputs.items():
+        if not port.startswith('setting_') or asset.get('value') is None:
+            continue
+        path = port.removeprefix('setting_').replace('__', '.')
+        target = node['config']
+        for part in path.split('.')[:-1]:
+            target = target.setdefault(part, {})
+        target[path.split('.')[-1]] = asset['value']
+        if path == 'schedule':
+            node['config'].pop('spec', None)
+            node['config'].pop('files', None)
+            node['config']['schedule_mode'] = 'saved'
 
 
 def bind(definition, submitted, user):
