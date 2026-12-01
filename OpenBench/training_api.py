@@ -17,7 +17,7 @@ from django.contrib.auth import authenticate
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, transaction
 from django.db.models import F, Q
-from django.http import JsonResponse, StreamingHttpResponse
+from django.http import JsonResponse
 from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.debug import sensitive_post_parameters
@@ -492,23 +492,19 @@ def dataset_file(request, pk, file_index):
     dataset = dataset_input(run, request.GET.get('stage'))
     file = dataset['files'][file_index]
     if file.get('provider'):
-        from django.http import FileResponse
         from OpenBench.workflow_assets import local_file
+        from OpenBench.utils import streaming_file_response
         path = local_file(file, run.owner)
         if not path.is_file() or path.stat().st_size != file['size']:
             raise ValidationError('Pinned dataset file is missing or changed.')
-        return FileResponse(path.open('rb'), content_type='application/octet-stream')
+        return streaming_file_response(request, path.open('rb'))
     if file['size'] > 32 * 1024 ** 2:
         return JsonResponse({'error': 'Large files must use Hugging Face Xet or LFS storage.'}, status=400)
     url = hf_hub_url(file.get('repo', dataset['repo']), file['path'], repo_type='dataset', revision=file.get('commit', dataset['commit']))
     source = requests.get(url, headers={'Authorization': 'Bearer ' + hf_token(run.owner_id)}, stream=True, timeout=60)
     source.raise_for_status()
-    def chunks():
-        try:
-            yield from source.iter_content(1024 * 1024)
-        finally:
-            source.close()
-    return StreamingHttpResponse(chunks(), content_type='application/octet-stream')
+    from OpenBench.utils import streaming_proxy_response
+    return streaming_proxy_response(request, source)
 
 
 @worker_endpoint

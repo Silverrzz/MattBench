@@ -151,6 +151,46 @@ class _AsyncMediaFile:
         self.file.close()
 
 
+class _AsyncChunks:
+    def __init__(self, chunks, source):
+        self.chunks = iter(chunks)
+        self.source = source
+
+    async def __aiter__(self):
+        advance = sync_to_async(next)
+        while True:
+            chunk = await advance(self.chunks, None)
+            if chunk is None:
+                break
+            yield chunk
+
+    def close(self):
+        self.source.close()
+
+
+def streaming_file_response(request, file, *, as_attachment=False, filename=''):
+    if isinstance(request, ASGIRequest):
+        response = StreamingHttpResponse(_AsyncChunks(iter(lambda: file.read(256 * 1024), b''), file), content_type='application/octet-stream')
+        response['Content-Length'] = os.fstat(file.fileno()).st_size
+        if as_attachment:
+            from django.utils.http import content_disposition_header
+            response['Content-Disposition'] = content_disposition_header(True, filename)
+        return response
+    return FileResponse(file, as_attachment=as_attachment, filename=filename, content_type='application/octet-stream')
+
+
+def streaming_proxy_response(request, source):
+    chunks = source.iter_content(1024 ** 2)
+    if isinstance(request, ASGIRequest):
+        return StreamingHttpResponse(_AsyncChunks(chunks, source), content_type='application/octet-stream')
+    def body():
+        try:
+            yield from chunks
+        finally:
+            source.close()
+    return StreamingHttpResponse(body(), content_type='application/octet-stream')
+
+
 def media_download_response(fpath, filename, expires, *, request):
 
     # Craft a download response for a file inside of MEDIA_ROOT. Django will

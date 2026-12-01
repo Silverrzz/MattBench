@@ -499,10 +499,11 @@ def advance(run_id):
                     all_outputs = {name: row.outputs for name, row in steps.items()}
                     for name, source in node['inputs'].items():
                         available = []
+                        pending = False
                         for item in references(source):
                             parent = item if isinstance(item, str) else item['node']
                             if not settled(parent):
-                                waiting = True
+                                pending = True
                                 continue
                             routes = [edge for edge in incoming if edge.get('output') and edge['from'] == parent and edge.get('input') == name and (isinstance(item, str) or edge['output'] == item['port'])]
                             if routes and not any(steps[parent].outcome in edge['on'] for edge in routes):
@@ -514,7 +515,11 @@ def advance(run_id):
                                 unavailable.append(parent)
                         if available:
                             bound['inputs'][name] = available if isinstance(source, list) else available[0]
-                        else:
+                            if pending and node['join'] == 'all':
+                                waiting = True
+                        elif pending and (node['join'] == 'all' or not ports(node)[0][name].endswith('?')):
+                            waiting = True
+                        elif not ports(node)[0][name].endswith('?'):
                             missing = True
                     if active and not waiting and unavailable:
                         raise ValidationError('A selected upstream step did not produce its connected output: ' + ', '.join(sorted(set(unavailable))))

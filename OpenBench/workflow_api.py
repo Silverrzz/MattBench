@@ -9,7 +9,7 @@ import uuid
 import requests
 from django.conf import settings
 from django.core.exceptions import ValidationError
-from django.http import FileResponse, JsonResponse, StreamingHttpResponse
+from django.http import JsonResponse
 from django.utils import timezone
 from django.views.decorators.http import require_POST
 
@@ -90,23 +90,21 @@ def download(request, pk, file_index):
     file = input_file(task, file_index)
     if file.get('provider') == 'network':
         from django.core.files.storage import FileSystemStorage
-        return FileResponse(FileSystemStorage().open(file['network'], 'rb'), content_type='application/octet-stream')
+        from OpenBench.utils import streaming_file_response
+        return streaming_file_response(request, FileSystemStorage().open(file['network'], 'rb'))
     if file.get('provider'):
         from OpenBench.workflow_assets import local_file
         path = local_file(file, task.owner)
         if not path.is_file() or path.stat().st_size != file['size']:
             raise ValidationError('Pinned input file is missing or changed.')
-        return FileResponse(path.open('rb'), content_type='application/octet-stream')
+        from OpenBench.utils import streaming_file_response
+        return streaming_file_response(request, path.open('rb'))
     from huggingface_hub import hf_hub_url
     from OpenBench.training import hf_token
     stream = requests.get(hf_hub_url(file['repo'], file['path'], repo_type=file.get('repo_type', 'dataset'), revision=file['commit']), headers={'Authorization': 'Bearer ' + hf_token(task.owner_id)}, stream=True, timeout=(15, 60))
     stream.raise_for_status()
-    def chunks():
-        try:
-            yield from stream.iter_content(1024 ** 2)
-        finally:
-            stream.close()
-    return StreamingHttpResponse(chunks(), content_type='application/octet-stream')
+    from OpenBench.utils import streaming_proxy_response
+    return streaming_proxy_response(request, stream)
 
 
 @worker_endpoint

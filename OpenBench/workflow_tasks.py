@@ -108,7 +108,7 @@ def claim(worker, machine, claim_id, info):
     if (machine.mode if machine else worker.mode) not in ('automatic', 'training-only') or machine and machine.workload or TrainingRun.objects.filter(worker=worker, state__in=('DOWNLOADING', 'CONVERTING', 'COMPILING', 'TRAINING', 'SAVING')).exists():
         return None
     from OpenBench.worker_policy import eligible
-    for task in WorkflowTask.objects.filter(state='QUEUED', owner=worker.owner, cancel_requested=False).order_by('created')[:100]:
+    for task in WorkflowTask.objects.filter(state='QUEUED', owner=worker.owner, cancel_requested=False).order_by('created', 'pk').iterator(chunk_size=100):
         if not eligible(task, machine=machine, worker=worker):
             continue
         config = task.snapshot['node']['config']

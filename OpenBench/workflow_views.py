@@ -6,7 +6,7 @@ from django.contrib.auth.decorators import login_required
 from django.core.exceptions import ObjectDoesNotExist, PermissionDenied, ValidationError
 from django.db import IntegrityError, transaction
 from django.db.models import F
-from django.http import FileResponse, JsonResponse
+from django.http import JsonResponse
 from django.shortcuts import get_object_or_404
 from django.shortcuts import redirect
 from django.utils import timezone
@@ -221,7 +221,8 @@ def task_detail(request, pk, artifact_id=None):
     task = get_object_or_404(WorkflowTask.objects.select_related('worker'), pk=pk, owner=request.user)
     if artifact_id:
         artifact = get_object_or_404(task.artifacts, pk=artifact_id)
-        response = FileResponse(artifact_path(artifact.path).open('rb'), as_attachment=True, filename=artifact.name)
+        from OpenBench.utils import streaming_file_response
+        response = streaming_file_response(request, artifact_path(artifact.path).open('rb'), as_attachment=True, filename=artifact.name)
         response['X-Checksum-SHA256'] = artifact.sha256
         return response
     return render(request, 'workflow_task.html', {'page_title': task.snapshot['node']['name'], 'task': task,
