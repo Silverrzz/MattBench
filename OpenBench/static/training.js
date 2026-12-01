@@ -25,8 +25,10 @@
     }
     const form = document.getElementById('training-new-form');
     if (form) {
+        let connectedStages = null;
         if (window.WorkflowNodeEditor) {
             const initial = await window.WorkflowNodeEditor.receive();
+            connectedStages = initial.connected_stages || null;
             if (initial.schedule) {
                 const input = document.getElementById('training-schedule-options');
                 input.textContent = JSON.stringify([...JSON.parse(input.textContent), initial.schedule]);
@@ -196,7 +198,8 @@
         document.addEventListener('pointerdown', event => {
             if (!event.target.closest('.dataset-picker')) closePicker?.();
         });
-        function picker(root, selected, label, onChange) {
+        function picker(root, selected, label, onChange, available = datasets) {
+            const datasets = available;
             root.classList.add('dataset-picker');
             const selectedIds = new Set(selected.filter(id => datasets.some(dataset => dataset.id === id)));
             const input = document.createElement('select');
@@ -408,7 +411,8 @@
                 bounds.textContent = range.start === null ? 'Entire training run' : (range.end - range.start + 1) + ' SB · SB ' + range.start + '–' + range.end;
                 stage.append(title, bounds);
                 const root = document.createElement('div');
-                picker(root, override.datasets, 'Datasets for stage ' + (index + 1), value => { override.datasets = value; persist(); });
+                const choices = connectedStages && !connectedStages[index] ? datasets.filter(dataset => dataset.id !== '@workflow') : datasets;
+                picker(root, override.datasets, 'Datasets for stage ' + (index + 1), value => { override.datasets = value; persist(); }, choices);
                 row.append(stage, root);
                 container.append(row);
             });

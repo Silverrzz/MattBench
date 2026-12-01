@@ -31,6 +31,10 @@ DEFAULT_OUTPUT = {'datagen': 'data', 'upload': 'data', 'train': 'network', 'test
 
 def ports(node):
     inputs, outputs = copy.deepcopy(PORTS[node['kind']])
+    if node['kind'] == 'train' and node.get('config', {}).get('stage_inputs'):
+        inputs.pop('dataset')
+        for stage in training_stages(node):
+            inputs[stage_port(stage)] = 'dataset?'
     if node['kind'] == 'task':
         for direction, target in (('inputs', inputs), ('outputs', outputs)):
             custom = node.get('config', {}).get(direction)
@@ -46,6 +50,27 @@ def ports(node):
                     raise ValidationError('Output ports require a single asset type.')
                 target[name] = kind
     return inputs, outputs
+
+
+def training_stages(node):
+    from OpenBench.models import TrainingSchedule
+    from OpenBench.schedule_builder import dataset_stages, schedule_dataset_stages
+    from OpenBench.training_stage_manifest import custom_dataset_stages
+    config = node.get('config', {})
+    if config.get('schedule') and not config.get('spec') and 'files' not in config:
+        schedule = TrainingSchedule.objects.filter(pk=config['schedule']).first()
+        stages = schedule_dataset_stages(schedule) if schedule else []
+    elif 'files' in config:
+        stages = custom_dataset_stages(config['files'])
+    elif config.get('spec'):
+        stages = dataset_stages(config['spec'])
+    else:
+        stages = []
+    return stages or [{}]
+
+
+def stage_port(stage):
+    return 'dataset_%s_%s' % (stage['start'], stage['end']) if stage else 'dataset_all'
 
 
 def references(value):

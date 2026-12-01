@@ -17,15 +17,38 @@ def prepare(node, user):
     schedule = TrainingSchedule(name=snapshot['name'], files=snapshot['files'], settings=snapshot['settings'])
     from OpenBench.schedule_builder import schedule_dataset_stages
     ranges = schedule_dataset_stages(schedule) or [{}]
+    from OpenBench.workflow_contracts import stage_port
+    staged = config.get('stage_inputs', False)
+    if staged and config.get('training_stage_ranges') is not None and config['training_stage_ranges'] != ranges:
+        raise ValidationError('The schedule stages changed. Review the training dataset selections and connections.')
+    connected = {index for index, stage in enumerate(ranges) if node['inputs'].get(stage_port(stage) if staged else 'dataset')}
     values = {'name': 'wf-' + node['id'], 'priority': config.get('priority', 0), 'workload_size': 0,
               'checkpoint_retention': 'latest', 'checkpoint_keep_last': DEFAULT_SETTINGS['checkpoint_keep_last'],
               'delete_uploaded_checkpoints': DEFAULT_SETTINGS['delete_uploaded_checkpoints'], 'skip_broken_games': True,
               'checkpoint': '@workflow' if node['inputs'].get('checkpoint') else '',
-              'stage_datasets': [{'stage': index, 'datasets': ['@workflow']} for index in range(len(ranges))], **parameters,
+              'stage_datasets': [{'stage': index, 'datasets': ['@workflow']} for index in sorted(connected)], **parameters,
               'engine': config['engine'], 'training_profile': '', 'schedule': '@workflow', 'dataset': ''}
+    overrides = values['stage_datasets']
+    if isinstance(overrides, str):
+        try:
+            overrides = json.loads(overrides)
+        except ValueError:
+            raise ValidationError('Invalid stage dataset selections.') from None
+    if staged and isinstance(overrides, list):
+        for entry in overrides:
+            if not isinstance(entry, dict):
+                continue
+            stage = entry.get('stage')
+            if stage in connected:
+                entry['datasets'] = ['@workflow']
+            elif '@workflow' in entry.get('datasets', [entry.get('dataset')]):
+                raise ValidationError('Connect the workflow dataset for the selected stage or choose a manual dataset.')
+        existing = {entry.get('stage') for entry in overrides if isinstance(entry, dict)}
+        overrides.extend({'stage': index, 'datasets': ['@workflow']} for index in sorted(connected - existing))
+        values['stage_datasets'] = overrides
     if isinstance(values['stage_datasets'], list):
         values['stage_datasets'] = json.dumps(values['stage_datasets'])
-    form = TrainingForm(user, values, workflow_schedule=schedule, workflow_data=bool(node['inputs'].get('dataset')), workflow_checkpoint=bool(node['inputs'].get('checkpoint')))
+    form = TrainingForm(user, values, workflow_schedule=schedule, workflow_data=bool(connected), workflow_checkpoint=bool(node['inputs'].get('checkpoint')))
     if not form.is_valid():
         raise ValidationError(node['name'] + ': ' + '; '.join('%s: %s' % (key, ', '.join(errors)) for key, errors in form.errors.items()))
     data = form.cleaned_data
@@ -44,7 +67,7 @@ def launch(config, inputs, user):
     from OpenBench.workflow_assets import dataset_for_training, resolve_data
     snapshot = copy.deepcopy(config['schedule_snapshot'])
     options = config.get('training_options', {})
-    graph = None
+    graphs = {}
     bindings = config.get('training_datasets')
     if bindings is None:
         schedule = TrainingSchedule(files=snapshot['files'], settings=snapshot['settings'])
@@ -54,9 +77,13 @@ def launch(config, inputs, user):
         sources = []
         for source in stage_sources(binding):
             if source.get('workflow_input'):
-                if graph is None:
-                    graph = dataset_for_training(resolve_data(inputs['dataset'], user))
-                sources.extend(copy.deepcopy(stage_sources(graph)))
+                from OpenBench.workflow_contracts import stage_port
+                port = stage_port({key: binding[key] for key in ('start', 'end') if key in binding}) if config.get('stage_inputs') else 'dataset'
+                if port not in inputs:
+                    raise ValidationError('A connected dataset is required for ' + port + '.')
+                if port not in graphs:
+                    graphs[port] = dataset_for_training(resolve_data(inputs[port], user))
+                sources.extend(copy.deepcopy(stage_sources(graphs[port])))
             else:
                 sources.append(copy.deepcopy(source))
         stage = sources[0] if len(sources) == 1 else {'sources': sources}

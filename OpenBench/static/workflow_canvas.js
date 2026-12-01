@@ -89,7 +89,22 @@
     const find = id => definition.steps.find(step => step.id === id);
     const assetNames = {base_network: 'Baseline net', base_parameters: 'Baseline params', data: 'Data', dataset: 'Data', network: 'Network', checkpoint: 'Checkpoint', parameters: 'Parameters', metrics: 'Metrics', source: 'Metrics', artifact: 'Artifact', training: 'Training', validation: 'Validation', matched: 'Matched', remaining: 'Remaining'};
     const assetColors = {dataset: '#8cbab5', parameters: '#c4ab84', network: '#d6b57e', checkpoint: '#b9a1d2', metrics: '#9db4df', artifact: '#adb2be'};
-    function ports(step, direction) { return step.kind === 'task' ? step.config[direction === 0 ? 'inputs' : 'outputs'] || data.ports.task[direction] : data.ports[step.kind][direction]; }
+    function stagePort(stage) { return stage.start == null ? 'dataset_all' : `dataset_${stage.start}_${stage.end}`; }
+    function trainingStages(step) {
+        const config = step.config;
+        if (config.schedule && !config.spec && !config.files) return data.schedules.find(row => row.id === config.schedule)?.stages?.length ? data.schedules.find(row => row.id === config.schedule).stages : [{}];
+        if (config.files) { try { const stages = JSON.parse(config.files['mattbench-stages.json'] || '{}').stages; return Array.isArray(stages) && stages.length ? stages : [{}]; } catch { return [{}]; } }
+        return config.spec ? scheduleStages(config.spec) : [{}];
+    }
+    function ports(step, direction) {
+        if (step.kind === 'task') return step.config[direction === 0 ? 'inputs' : 'outputs'] || data.ports.task[direction];
+        if (step.kind === 'train' && direction === 0 && step.config.stage_inputs) {
+            const result = {...data.ports.train[0]}; delete result.dataset;
+            for (const stage of trainingStages(step)) result[stagePort(stage)] = 'dataset?';
+            return result;
+        }
+        return data.ports[step.kind][direction];
+    }
     const baseType = kind => kind.replace('?', '').replace('[]', '');
     function outcomes(step) { return [...new Set([...(['test', 'decision', 'approval'].includes(step.kind) ? ['pass', 'fail'] : ['completed']), ...definition.edges.filter(edge => edge.from === step.id && !edge.output).flatMap(edge => edge.on), ...(step.config.outcome_ports || [])])]; }
     function summary(step) {
@@ -146,7 +161,8 @@
             for (const direction of [0, 1]) {
                 const column = make('div', undefined, direction ? 'wf-socket-outputs' : 'wf-socket-inputs');
                 for (const [key, kind] of Object.entries(ports(step, direction))) {
-                    const slot = make('div', (assetNames[key] || key) + (kind.includes('[]') ? ' +' : ''), 'wf-socket'); slot.style.setProperty('--asset-color', assetColors[baseType(kind)]);
+                    const stageIndex = step.kind === 'train' && direction === 0 ? trainingStages(step).findIndex(stage => stagePort(stage) === key) : -1;
+                    const slot = make('div', (stageIndex >= 0 ? `Stage ${stageIndex + 1} data` : assetNames[key] || key) + (kind.includes('[]') ? ' +' : ''), 'wf-socket'); slot.style.setProperty('--asset-color', assetColors[baseType(kind)]);
                     const port = make('button', undefined, 'wf-port'); port.type = 'button'; port.dataset[direction ? 'output' : 'input'] = key;
                     port.setAttribute('aria-label', `${step.name}: ${direction ? 'output' : 'input'} ${key}`); port.title = baseType(kind) + (kind.endsWith('?') ? ' · optional' : '');
                     port.addEventListener('click', event => { if (direction && event.detail === 0) { armed = {id: step.id, output: key}; canvas.classList.add('is-connecting'); } else if (!direction && armed) connect(armed.id, step.id, armed.output, key); }); slot.append(port); column.append(slot);
@@ -291,6 +307,21 @@
         }
         if (step.kind === 'convert') field(body, 'Shuffle games', config.shuffle ?? false, value => { config.shuffle = value; }, null, 'checkbox');
         if (step.kind === 'train') {
+            if (config.stage_inputs) {
+                const invalid = definition.edges.some(edge => edge.to === step.id && edge.input?.startsWith('dataset_') && !ports(step, 0)[edge.input]);
+                const changedRanges = config.training_stage_ranges && JSON.stringify(config.training_stage_ranges) !== JSON.stringify(trainingStages(step));
+                if (invalid || changedRanges) body.append(make('p', 'The schedule stages changed. Remove affected connections and review the training dataset selections.', 'wf-inline-note'));
+            }
+            if (!config.stage_inputs) {
+                const upgrade = make('button', 'Use separate stage inputs', 'wf-button'); upgrade.type = 'button';
+                upgrade.addEventListener('click', () => {
+                    remember(); config.stage_inputs = true;
+                    const previous = definition.edges.filter(edge => edge.to === step.id && edge.input === 'dataset');
+                    definition.edges = definition.edges.filter(edge => !previous.includes(edge));
+                    for (const edge of previous) for (const stage of trainingStages(step)) definition.edges.push({...edge, input: stagePort(stage)});
+                    inferInputs(); renderNodes(); renderInspector(); changed();
+                }); body.append(upgrade);
+            }
             const selectedSchedule = data.schedules.find(row => row.id === config.schedule);
             const sourceMode = config.schedule_mode || ('files' in config ? 'source' : config.schedule && !config.spec ? 'saved' : 'builder');
             field(body, 'Schedule', sourceMode, value => {
@@ -316,15 +347,21 @@
                 const schedule = section('Schedule');
                 field(schedule, 'Copy saved schedule', '', value => { const row = data.schedules.find(row => row.id === value); if (row?.spec) { config.spec = structuredClone(row.spec); renderInspector(); } }, choices(data.schedules.filter(row => row.profile === profileId && row.spec), 'Choose schedule'));
             }
-            const stages = sourceMode === 'builder' ? scheduleStages(config.spec) : sourceMode === 'saved' ? selectedSchedule?.stages || [] : [];
-            const values = {name: 'wf-' + step.id, engine, training_profile: profileId, schedule: sourceMode === 'saved' ? config.schedule : '@workflow', dataset: '@workflow', stage_datasets: JSON.stringify((stages.length ? stages : [{}]).map((_, stage) => ({stage, datasets: ['@workflow']}))), checkpoint: step.inputs.checkpoint ? '@workflow' : '', ...config.training};
+            const stages = trainingStages(step);
+            const values = {name: 'wf-' + step.id, engine, training_profile: profileId, schedule: sourceMode === 'saved' ? config.schedule : '@workflow', dataset: '', stage_datasets: JSON.stringify(stages.map((range, stage) => ({stage, datasets: step.inputs[config.stage_inputs ? stagePort(range) : 'dataset'] ? ['@workflow'] : []}))), checkpoint: step.inputs.checkpoint ? '@workflow' : '', ...config.training};
+            if (config.stage_inputs) {
+                let selections; try { selections = JSON.parse(values.stage_datasets || '[]'); } catch { selections = []; }
+                values.stage_datasets = JSON.stringify(stages.map((range, stage) => ({stage, datasets: step.inputs[stagePort(range)] ? ['@workflow'] : (selections.find(item => item.stage === stage)?.datasets || []).filter(id => id !== '@workflow')})));
+            }
             values.engine = engine;
             values.schedule = sourceMode === 'saved' ? config.schedule : '@workflow';
             values.training_profile = profileId;
-            const scheduleOption = sourceMode === 'saved' ? null : {id: '@workflow', name: 'Node schedule', scope: 'Workflow', engine, profile: profileId, stages, workloads: sourceMode === 'builder'};
-            configure('Configure training run', '/training/new/', {values, schedule: scheduleOption, checkpoint_input: true}, result => {
+            const scheduleOption = sourceMode === 'saved' ? null : {id: '@workflow', name: 'Node schedule', scope: 'Workflow', engine, profile: profileId, stages: stages.map(stage => stage.start == null ? {start: null, end: null} : stage), workloads: sourceMode === 'builder'};
+            const connectedStages = stages.map(range => Boolean(step.inputs[config.stage_inputs ? stagePort(range) : 'dataset']));
+            configure('Configure training run', '/training/new/', {values, schedule: scheduleOption, checkpoint_input: true, connected_stages: connectedStages}, result => {
                 config.training = result.values; config.engine = result.values.engine;
                 if (result.values.schedule !== '@workflow') { config.schedule = result.values.schedule; config.schedule_mode = 'saved'; delete config.spec; delete config.files; config.profile = data.schedules.find(row => row.id === config.schedule)?.profile || profileId; }
+                if (config.stage_inputs) config.training_stage_ranges = structuredClone(trainingStages(step));
             });
         }
         if (step.kind === 'decision') {
@@ -438,7 +475,7 @@
         const id = 'step-' + crypto.randomUUID().slice(0, 8), rect = canvas.getBoundingClientRect(), previous = typeof selection === 'string' ? definition.layout.nodes[selection] : null;
         const position = insertion ? {x: insertion.x - 118, y: insertion.y - 60} : previous ? {x: previous.x + 330, y: previous.y} : point(rect.left + rect.width * .4 - 118, rect.top + rect.height * .4 - 60);
         while (Object.values(definition.layout.nodes).some(p => Math.abs(p.x - position.x) < 280 && Math.abs(p.y - position.y) < 220)) { position.x += 330; }
-        const config = structuredClone(({datagen: {games: 10000000, parameters: {}}, test: {control: 'stc', parameters: {}}, tune: {parameters: {}}, train: {spec: data.schedule_defaults[definition.profile]}, upload: {private: true}, decision: {field: 'loss', operator: 'lt', value: 0}, task: {commands: [], inputs: {data: 'artifact[]?'}, outputs: {artifact: 'artifact'}, files: {artifact: 'outputs/*'}}})[kind] || {});
+        const config = structuredClone(({datagen: {games: 10000000, parameters: {}}, test: {control: 'stc', parameters: {}}, tune: {parameters: {}}, train: {spec: data.schedule_defaults[definition.profile], stage_inputs: true}, upload: {private: true}, decision: {field: 'loss', operator: 'lt', value: 0}, task: {commands: [], inputs: {data: 'artifact[]?'}, outputs: {artifact: 'artifact'}, files: {artifact: 'outputs/*'}}})[kind] || {});
         definition.steps.push({id, name: types[kind].name, kind, config, inputs: {}, worker: {}, join: 'all', retries: 0, timeout_hours: 168}); definition.layout.nodes[id] = position;
         closePalette(); renderNodes(); select(id);
         const right = position.x * camera().zoom + camera().x + 280; if (right > rect.width - 340) camera().x -= right - rect.width + 340;
