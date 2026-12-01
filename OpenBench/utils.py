@@ -28,12 +28,14 @@ import re
 import requests
 import urllib.parse
 
+from asgiref.sync import sync_to_async
 from django.contrib.auth import authenticate
+from django.core.handlers.asgi import ASGIRequest
 from django.core.files.base import ContentFile
 from django.core.files.storage import FileSystemStorage
 from django.db import transaction
 from django.db.models import F
-from django.http import FileResponse, HttpResponse
+from django.http import FileResponse, HttpResponse, StreamingHttpResponse
 from django.utils import timezone
 from wsgiref.util import FileWrapper
 
@@ -136,14 +138,32 @@ def workload_uses_time_based_tc(workload):
 def path_join(*args):
     return "/".join([f.lstrip("/").rstrip("/") for f in args]).rstrip('/')
 
-def media_download_response(fpath, filename, expires):
+class _AsyncMediaFile:
+    def __init__(self, path):
+        self.file = open(path, 'rb')
+
+    async def __aiter__(self):
+        read = sync_to_async(self.file.read)
+        while chunk := await read(256 * 1024):
+            yield chunk
+
+    def close(self):
+        self.file.close()
+
+
+def media_download_response(fpath, filename, expires, *, request):
 
     # Craft a download response for a file inside of MEDIA_ROOT. Django will
     # stream the file itself, unless configured to hand the file off to an
     # nginx reverse proxy, which serves it far more efficiently. Django still
     # performs all of the permission checks in either case.
 
-    if not OPENBENCH_CONFIG['use_x_accel_redirect']:
+    if not OPENBENCH_CONFIG['use_x_accel_redirect'] and isinstance(request, ASGIRequest):
+        stream = _AsyncMediaFile(fpath)
+        response = StreamingHttpResponse(stream, content_type='application/octet-stream')
+        response['Content-Length'] = os.fstat(stream.file.fileno()).st_size
+
+    elif not OPENBENCH_CONFIG['use_x_accel_redirect']:
         fwrapper = FileWrapper(open(fpath, 'rb'), 8192)
         response = FileResponse(fwrapper, content_type='application/octet-stream')
         response['Content-Length'] = os.path.getsize(fpath)
@@ -339,7 +359,7 @@ def network_download(request, engine, network):
     # Craft the download HTML response
     netfile = os.path.join(MEDIA_ROOT, network.sha256)
     expires = (datetime.datetime.utcnow() + datetime.timedelta(days=7)).ctime()
-    return media_download_response(netfile, network.sha256, expires)
+    return media_download_response(netfile, network.sha256, expires, request=request)
 
 def network_edit(request, engine, network):
 
