@@ -35,17 +35,23 @@ def prepare(node, user):
         except ValueError:
             raise ValidationError('Invalid stage dataset selections.') from None
     if staged and isinstance(overrides, list):
+        retained = []
         for entry in overrides:
             if not isinstance(entry, dict):
+                retained.append(entry)
                 continue
             stage = entry.get('stage')
+            selections = entry.get('datasets', [entry.get('dataset')])
+            if type(stage) is int and stage >= len(ranges) and selections == ['@workflow']:
+                continue
             if stage in connected:
                 entry['datasets'] = ['@workflow']
-            elif '@workflow' in entry.get('datasets', [entry.get('dataset')]):
+            elif '@workflow' in selections:
                 raise ValidationError('Connect the workflow dataset for the selected stage or choose a manual dataset.')
-        existing = {entry.get('stage') for entry in overrides if isinstance(entry, dict)}
-        overrides.extend({'stage': index, 'datasets': ['@workflow']} for index in sorted(connected - existing))
-        values['stage_datasets'] = overrides
+            retained.append(entry)
+        existing = {entry.get('stage') for entry in retained if isinstance(entry, dict)}
+        retained.extend({'stage': index, 'datasets': ['@workflow']} for index in sorted(connected - existing))
+        values['stage_datasets'] = retained
     if isinstance(values['stage_datasets'], list):
         values['stage_datasets'] = json.dumps(values['stage_datasets'])
     form = TrainingForm(user, values, workflow_schedule=schedule, workflow_data=bool(connected), workflow_checkpoint=bool(node['inputs'].get('checkpoint')))
