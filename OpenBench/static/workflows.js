@@ -5,9 +5,10 @@
     const feedback = byId('feedback'), flow = byId('flow');
     const token = form.querySelector('[name=csrfmiddlewaretoken]').value;
     const make = (tag, text, className) => { const node = document.createElement(tag); if (text !== undefined) node.textContent = text; if (className) node.className = className; return node; };
+    const svg = (tag, attrs) => { const node = document.createElementNS('http://www.w3.org/2000/svg', tag); for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, value); return node; };
     const iconNames = {workflow_input: 'arrow-right-to-bracket', workflow_output: 'flag-checkered', load_data: 'folder-open', load_parameters: 'sliders', load_network: 'microchip', load_checkpoint: 'floppy-disk', load_artifact: 'file', datagen: 'database', merge: 'code-merge', select: 'filter', split: 'code-branch', convert: 'arrows-rotate', tune: 'sliders', task: 'terminal', upload: 'cloud-arrow-up', train: 'bolt', test: 'chess-knight', decision: 'code-branch', approval: 'hand'};
     const kindNames = {workflow_input: 'Workflow input', workflow_output: 'Workflow output', load_data: 'Load data', load_parameters: 'Load parameters', load_network: 'Load network', load_checkpoint: 'Load checkpoint', load_artifact: 'Load artifact', datagen: 'Generate data', merge: 'Merge datasets', select: 'Select files', split: 'Split dataset', convert: 'Convert dataset', tune: 'SPSA tune', task: 'Custom task', upload: 'Upload dataset', train: 'Train network', test: 'Engine test', decision: 'Condition', approval: 'Approval'};
-    let data = JSON.parse(byId('run-data').textContent), selected = null;
+    let data = JSON.parse(byId('run-data').textContent), selected = null, geometry = null;
     const endpoint = `/workflows/runs/${data.id}/`;
     const title = value => String(value || '').toLowerCase().replaceAll('_', ' ').replace(/\b\w/g, char => char.toUpperCase());
     const icon = name => { const node = make('i', undefined, 'fa-solid fa-' + name); node.setAttribute('aria-hidden', 'true'); return node; };
@@ -69,38 +70,95 @@
             button.hidden = value === 'pause' ? data.state !== 'RUNNING' : value === 'resume' ? data.state !== 'PAUSED' : !['RUNNING', 'PAUSED'].includes(data.state);
         }
     }
-    function renderFlow() {
-        const focused = document.activeElement?.dataset?.step;
-        const steps = new Map(data.steps.map(step => [step.id, step])), levels = new Map(), groups = new Map();
-        const level = (id, seen = new Set()) => {
+    function pipelineGeometry() {
+        const steps = new Map(data.steps.map(step => [step.id, step])), links = new Map(), levels = new Map(), lanes = new Map();
+        for (const edge of data.edges || []) {
+            if (!steps.has(edge.from) || !steps.has(edge.to)) continue;
+            const key = edge.from + '\u0000' + edge.to;
+            if (!links.has(key)) links.set(key, {from: edge.from, to: edge.to, conditions: new Set(), control: false});
+            const link = links.get(key); link.control ||= !edge.output;
+            for (const condition of edge.on || []) link.conditions.add(condition);
+        }
+        const incoming = id => [...links.values()].filter(link => link.to === id);
+        const depth = (id, seen = new Set()) => {
             if (levels.has(id)) return levels.get(id);
             if (seen.has(id)) return 0;
-            const parents = (data.edges || []).filter(edge => edge.to === id && steps.has(edge.from)).map(edge => edge.from);
-            const value = parents.length ? 1 + Math.max(...parents.map(parent => level(parent, new Set([...seen, id])))) : 0;
-            levels.set(id, value); return value;
+            const parents = incoming(id).map(link => link.from);
+            const result = parents.length ? 1 + Math.max(...parents.map(parent => depth(parent, new Set([...seen, id])))) : 0;
+            levels.set(id, result); return result;
         };
-        for (const step of data.steps) { const index = level(step.id); if (!groups.has(index)) groups.set(index, []); groups.get(index).push(step); }
-        byId('flow-count').textContent = `${data.steps.length} ${data.steps.length === 1 ? 'step' : 'steps'}`;
-        flow.replaceChildren();
-        for (const [index, group] of [...groups.entries()].sort((a, b) => a[0] - b[0])) {
-            const stage = make('section', undefined, 'wr-flow-stage'), marker = make('span', String(index + 1).padStart(2, '0'), 'wr-flow-marker'), content = make('div', undefined, 'wr-flow-content'), label = make('div', undefined, 'wr-flow-label'), cards = make('div', undefined, 'wr-flow-cards');
-            label.append(make('strong', index === 0 ? 'Starting points' : group.length > 1 ? 'Parallel paths' : 'Next step'));
-            if (group.length > 1) label.append(make('span', `${group.length} steps`));
-            for (const step of group) {
-                const button = make('button', undefined, 'wr-node'); button.type = 'button'; button.dataset.tone = tone(step); button.dataset.step = step.id; button.setAttribute('aria-pressed', String(step.id === selected)); button.setAttribute('aria-label', `${step.name}: ${status(step)}. ${stepMessage(step)}`);
-                const head = make('span', undefined, 'wr-node-top'), symbol = make('span', undefined, 'wr-node-icon'), copy = make('span', undefined, 'wr-node-copy');
-                symbol.append(icon(iconNames[step.kind] || 'circle-nodes')); copy.append(make('span', kindNames[step.kind] || title(step.kind), 'wr-node-kind'), make('span', step.name, 'wr-node-name')); head.append(symbol, copy);
-                const lower = make('span', undefined, 'wr-node-bottom'); lower.append(make('span', stepMessage(step), 'wr-node-message'), badge(status(step), tone(step))); button.append(head, lower);
-                const incoming = (data.edges || []).filter(edge => edge.to === step.id && steps.has(edge.from));
-                const parents = [...new Set(incoming.map(edge => { const parent = steps.get(edge.from), route = (edge.on || []).filter(value => !['completed'].includes(value)); return parent.name + (route.length && route.length < 5 && ['test', 'decision', 'approval'].includes(parent.kind) ? ' · ' + route.map(title).join(' / ') : ''); }))];
-                if (parents.length) { const dependency = make('span', 'From ' + parents.join(' · '), 'wr-node-dependencies'); dependency.title = parents.join(', '); button.append(dependency); }
-                const amount = progress(step);
-                if (amount) { const track = make('span', undefined, 'wr-node-progress'), fill = make('span'); fill.style.width = amount.value + '%'; track.append(fill); button.append(track); }
-                button.addEventListener('click', () => { selected = step.id; renderFlow(); renderDetail(); }); cards.append(button);
+        const groups = new Map();
+        for (const step of data.steps) { const column = depth(step.id); if (!groups.has(column)) groups.set(column, []); groups.get(column).push(step); }
+        for (const [, group] of [...groups.entries()].sort((a, b) => a[0] - b[0])) {
+            const preferred = new Map();
+            group.forEach((step, index) => {
+                const parents = incoming(step.id).filter(link => lanes.has(link.from)).sort((a, b) => {
+                    const rank = link => (link.control ? 0 : 2) + (['workflow_input', 'load_data'].includes(steps.get(link.from).kind) ? 1 : 0);
+                    return rank(a) - rank(b);
+                });
+                preferred.set(step.id, parents.length ? lanes.get(parents[0].from) : index);
+            });
+            const reserved = new Set(preferred.values()), used = new Set();
+            const ordered = [...group].sort((a, b) => {
+                const first = preferred.get(a.id) - preferred.get(b.id);
+                if (first) return first;
+                const weight = step => incoming(step.id).some(link => link.control && link.conditions.has('pass')) ? 0 : 1;
+                return weight(a) - weight(b);
+            });
+            for (const step of ordered) {
+                const preferredLane = preferred.get(step.id);
+                let lane = preferredLane;
+                if (used.has(lane)) {
+                    let distance = 1;
+                    while (true) {
+                        const candidates = [preferredLane + distance, preferredLane - distance].filter(value => value >= 0 && !used.has(value) && !reserved.has(value));
+                        if (candidates.length) { lane = candidates[0]; break; }
+                        distance++;
+                    }
+                }
+                lanes.set(step.id, lane); used.add(lane);
             }
-            content.append(label, cards); stage.append(marker, content); flow.append(stage);
         }
-        if (focused) flow.querySelector(`[data-step="${CSS.escape(focused)}"]`)?.focus({preventScroll: true});
+        const width = 176, height = 76, strideX = 248, strideY = 126, margin = 32, points = new Map();
+        for (const step of data.steps) points.set(step.id, {x: margin + levels.get(step.id) * strideX, y: margin + lanes.get(step.id) * strideY});
+        const rectangles = [...points].map(([id, point]) => ({id, left: point.x, top: point.y, right: point.x + width, bottom: point.y + height}));
+        const route = window.MattBenchRouting?.create(rectangles);
+        for (const link of links.values()) {
+            const from = points.get(link.from), to = points.get(link.to), start = {x: from.x + width, y: from.y + height / 2}, end = {x: to.x, y: to.y + height / 2};
+            link.path = route ? route(start, end, true, link.from, link.to).path : `M${start.x},${start.y} C${start.x + 36},${start.y} ${end.x - 36},${end.y} ${end.x},${end.y}`;
+            link.labelX = start.x + 10; link.labelY = start.y - 8;
+        }
+        return {points, links: [...links.values()], width: Math.max(400, ...rectangles.map(rect => rect.right + margin + 30)), height: Math.max(230, ...rectangles.map(rect => rect.bottom + margin + 50))};
+    }
+    function renderFlow() {
+        const focused = document.activeElement?.dataset?.step, scrollX = flow.scrollLeft, scrollY = flow.scrollTop;
+        const steps = new Map(data.steps.map(step => [step.id, step]));
+        geometry ||= pipelineGeometry();
+        const pipeline = byId('pipeline'), lines = byId('lines'), nodes = byId('nodes');
+        pipeline.style.width = geometry.width + 'px'; pipeline.style.height = geometry.height + 'px';
+        nodes.replaceChildren(); lines.replaceChildren();
+        byId('flow-count').textContent = `${data.steps.length} ${data.steps.length === 1 ? 'step' : 'steps'}`;
+        for (const link of geometry.links) {
+            const source = steps.get(link.from), target = steps.get(link.to), path = svg('path', {d: link.path, class: 'wr-line'});
+            path.dataset.tone = tone(source); path.dataset.active = String(!source.outcome || link.conditions.has(source.outcome));
+            const tooltip = svg('title', {}); tooltip.textContent = `${source.name} → ${target.name}`; path.append(tooltip); lines.append(path);
+            const conditions = [...link.conditions].filter(value => ['pass', 'fail', 'error', 'inconclusive'].includes(value));
+            if (conditions.length && conditions.length <= 2) {
+                const label = svg('text', {x: link.labelX, y: link.labelY, class: 'wr-line-label'}); label.textContent = conditions.map(title).join(' / '); lines.append(label);
+            }
+        }
+        for (const step of data.steps) {
+            const point = geometry.points.get(step.id), button = make('button', undefined, 'wr-node');
+            button.type = 'button'; button.style.left = point.x + 'px'; button.style.top = point.y + 'px'; button.dataset.tone = tone(step); button.dataset.step = step.id; button.title = `${step.name}: ${status(step)}. ${stepMessage(step)}`; button.setAttribute('aria-pressed', String(step.id === selected)); button.setAttribute('aria-label', button.title);
+            const head = make('span', undefined, 'wr-node-top'), symbol = make('span', undefined, 'wr-node-icon'), copy = make('span', undefined, 'wr-node-copy');
+            symbol.append(icon(iconNames[step.kind] || 'circle-nodes')); copy.append(make('span', kindNames[step.kind] || title(step.kind), 'wr-node-kind'), make('span', step.name, 'wr-node-name')); head.append(symbol, copy);
+            const lower = make('span', undefined, 'wr-node-bottom'); lower.append(make('span', stepMessage(step), 'wr-node-message'), badge(status(step), tone(step))); button.append(head, lower);
+            const amount = progress(step);
+            if (amount) { const track = make('span', undefined, 'wr-node-progress'), fill = make('span'); fill.style.width = amount.value + '%'; track.append(fill); button.append(track); }
+            button.addEventListener('click', () => { selected = step.id; renderFlow(); renderDetail(); }); nodes.append(button);
+        }
+        if (focused) nodes.querySelector(`[data-step="${CSS.escape(focused)}"]`)?.focus({preventScroll: true});
+        flow.scrollLeft = scrollX; flow.scrollTop = scrollY;
     }
     function fact(list, label, value) { const row = make('div'), key = make('dt', label), result = make('dd', value); row.append(key, result); list.append(row); }
     function renderDetail() {
@@ -162,6 +220,23 @@
         renderOverview(); renderFlow(); renderDetail(); renderInputs(); renderReport();
     }
     form.querySelectorAll('[data-run-action]').forEach(button => button.addEventListener('click', () => action(button.dataset.runAction)));
+    byId('expand').addEventListener('click', event => {
+        const expanded = byId('layout').classList.toggle('is-expanded');
+        event.currentTarget.setAttribute('aria-pressed', String(expanded));
+        event.currentTarget.textContent = expanded ? 'Collapse' : 'Expand';
+    });
+    let drag = null;
+    flow.addEventListener('pointerdown', event => {
+        if (event.button !== 0 || event.pointerType !== 'mouse' || event.target.closest('button')) return;
+        drag = {id: event.pointerId, x: event.clientX, y: event.clientY, left: flow.scrollLeft, top: flow.scrollTop};
+        flow.setPointerCapture(event.pointerId); flow.classList.add('is-dragging');
+    });
+    flow.addEventListener('pointermove', event => {
+        if (!drag || event.pointerId !== drag.id) return;
+        flow.scrollLeft = drag.left - (event.clientX - drag.x); flow.scrollTop = drag.top - (event.clientY - drag.y);
+    });
+    const stopDrag = event => { if (drag?.id === event.pointerId) { drag = null; flow.classList.remove('is-dragging'); } };
+    flow.addEventListener('pointerup', stopDrag); flow.addEventListener('pointercancel', stopDrag); flow.addEventListener('lostpointercapture', stopDrag);
     async function refresh() {
         try { data = await request(endpoint + '?format=json'); feedback.textContent = ''; render(); }
         catch (error) { feedback.textContent = error.message; }
