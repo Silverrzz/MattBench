@@ -31,7 +31,7 @@ PORTS = {
 DEFAULT_OUTPUT = {'datagen': 'data', 'upload': 'data', 'train': 'network', 'test': 'network', 'decision': 'metrics', 'tune': 'parameters'}
 
 
-def ports(node):
+def ports(node, include_outcome=True):
     inputs, outputs = copy.deepcopy(PORTS[node['kind']])
     if node['kind'] == 'workflow_input':
         outputs['value'] = 'text' if node.get('config', {}).get('type', 'text') == 'choice' else node.get('config', {}).get('type', 'text')
@@ -43,7 +43,7 @@ def ports(node):
             if name in ('parameters.dev_network', 'parameters.base_network', 'dataset', 'network'):
                 continue
             inputs['setting_' + name.replace('.', '__')] = kinds[0] + '?'
-    if node['kind'] != 'workflow_output':
+    if include_outcome and node['kind'] not in ('workflow_output', 'task'):
         outputs['outcome'] = 'text'
     if node['kind'] == 'test':
         outputs.update(games='integer', llr='number', elo='number', candidate_revision='branch', baseline_revision='branch')

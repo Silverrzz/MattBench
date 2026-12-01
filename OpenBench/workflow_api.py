@@ -48,7 +48,7 @@ def report(request, pk):
             raise ValidationError('Invalid task state.')
         if task.cancel_requested and state not in ('FAILED', 'CANCELLED'):
             return JsonResponse({'stop': True, 'state': task.state})
-        if state == 'COMPLETED' and set(task.outputs) != set(ports(task.snapshot['node'])[1]):
+        if state == 'COMPLETED' and set(task.outputs) != set(ports(task.snapshot['node'], include_outcome=False)[1]):
             raise ValidationError('Save all declared outputs before completing this task.')
         metrics, log, error = data.get('metrics', {}), data.get('log', ''), data.get('error', '')
         if not isinstance(metrics, dict) or len(metrics) > 64 or any(not isinstance(key, str) or len(key) > 64 or type(value) not in (int, float, str) or isinstance(value, str) and len(value) > 256 or type(value) in (int, float) and not math.isfinite(value) for key, value in metrics.items()):
@@ -177,7 +177,7 @@ def outputs(request, pk):
     value = json_body(request, limit=2 * 1024 ** 2)
     with storage_lock():
         task = owned(request, pk)
-        declarations = ports(task.snapshot['node'])[1]
+        declarations = ports(task.snapshot['node'], include_outcome=False)[1]
         if set(value) != set(declarations):
             raise ValidationError('Supply every declared output port.')
         clean = {}

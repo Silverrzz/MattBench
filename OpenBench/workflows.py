@@ -385,7 +385,8 @@ def finish(step, outcome, message=''):
     step.state, step.outcome = 'COMPLETED', outcome
     step.finished = timezone.now()
     step.message = message
-    publish(step, outcome={'type': 'text', 'value': outcome})
+    if next((node['kind'] for node in step.run.snapshot['steps'] if node['id'] == step.key), '') != 'task':
+        publish(step, outcome={'type': 'text', 'value': outcome})
 
 
 def poll(step, node):
