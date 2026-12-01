@@ -62,7 +62,7 @@ from client import try_forever
 
 ## Basic configuration of the Client. These timeouts can be changed at will
 
-CLIENT_VERSION   = 59
+CLIENT_VERSION   = 60
 TIMEOUT_HTTP     = 30 # Timeout in seconds for HTTP requests
 TIMEOUT_ERROR    = 60 # Timeout in seconds when any errors are thrown
 TIMEOUT_WORKLOAD = 60 # Timeout in seconds between workload requests
@@ -1147,7 +1147,6 @@ def configure_training(config):
             detected = {'backend': 'cpu'}
     backend = args.training_backend or detected['backend']
     print('Configuring %s training support...' % backend.upper())
-    import training_worker
     arguments = ['--server', config.server, '--username', config.username, '--threads', str(config.threads), '--directory', args.training_directory, '--mode', args.mode]
     arguments.extend(['--backend', backend])
     if config.identity and config.identity != 'None':
@@ -1156,7 +1155,12 @@ def configure_training(config):
         value = getattr(args, 'training_' + name)
         if value is not None:
             arguments.extend(['--' + name.replace('_', '-'), str(value)])
-    config.training_session = training_worker.main(arguments, worker_config=config, gpu_info=detected)
+    try:
+        import training_worker
+        config.training_session = training_worker.main(arguments, worker_config=config, gpu_info=detected)
+    except (ImportError, OSError, RuntimeError, SystemExit) as error:
+        print('Training and workflow tasks unavailable: %s. Continuing with chess workloads.' % error, flush=True)
+        return
     print('Training support registered successfully.')
 
 def server_request_workload(config):
@@ -1469,6 +1473,10 @@ def run_and_parse_runner(config, command, runner_idx, results_queue, abort_flag,
 # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # #
 
 def reload_local_imports():
+    importlib.invalidate_caches()
+    for name in list(sys.modules):
+        if name.startswith('training_') or name in ('dataset_tools', 'variant_data', 'workflow_runtime'):
+            sys.modules.pop(name, None)
     import resource_policy
     importlib.reload(resource_policy)
 
@@ -1593,6 +1601,9 @@ def run_openbench_worker(client_args):
 
         # Caught by client.py, prompting a Client Update
         except BadVersionException:
+            if config.training_session:
+                config.training_session.close()
+                config.training_session = None
             raise
 
         # Fatal error, fully restart the Worker

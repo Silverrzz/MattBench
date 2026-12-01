@@ -28,6 +28,36 @@ import tempfile
 import time
 import traceback
 import zipfile
+from contextlib import contextmanager
+
+
+@contextmanager
+def client_update_lock(directory):
+    with open(os.path.join(directory, '.client-update.lock'), 'a+b') as handle:
+        if os.name == 'nt':
+            import msvcrt
+            handle.seek(0, os.SEEK_END)
+            if handle.tell() == 0:
+                handle.write(b'0')
+                handle.flush()
+            while True:
+                try:
+                    handle.seek(0)
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError:
+                    time.sleep(1)
+        else:
+            import fcntl
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            if os.name == 'nt':
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
 class BadVersionException(Exception):
     def __init__(self, message='Wrong Client Version'):
@@ -161,10 +191,23 @@ def download_client_files(args):
                 if len(client_dirs) != 1:
                     raise ValueError('Client archive must contain one Client/worker.py')
                 client_dir = client_dirs[0]
-                for root, dirs, files in os.walk(client_dir):
-                    for file in files:
-                        if file != 'client.py':
-                            shutil.copy2(os.path.join(root, file), os.path.join(os.path.dirname(os.path.abspath(__file__)), file))
+                destination = os.path.dirname(os.path.abspath(__file__))
+                with client_update_lock(destination):
+                    for root, dirs, files in os.walk(client_dir):
+                        for file in files:
+                            if file == 'client.py':
+                                continue
+                            relative = os.path.relpath(os.path.join(root, file), client_dir)
+                            target = os.path.join(destination, relative)
+                            os.makedirs(os.path.dirname(target), exist_ok=True)
+                            descriptor, temporary = tempfile.mkstemp(dir=os.path.dirname(target), prefix='.client-update-')
+                            os.close(descriptor)
+                            try:
+                                shutil.copy2(os.path.join(root, file), temporary)
+                                os.replace(temporary, target)
+                            finally:
+                                if os.path.exists(temporary):
+                                    os.unlink(temporary)
 
     except:
         raise Exception('Unable to extract .zip archive contents')

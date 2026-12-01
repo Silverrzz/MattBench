@@ -653,12 +653,12 @@ def verify_worker(function):
         except: return JsonResponse({ 'error' : 'Bad Client Version: Bad Machine Id' })
 
         # Ensure the Client is using the same version as the Server
-        if machine.info['client_ver'] != OPENBENCH_CONFIG['client_version']:
+        if function.__name__ == 'client_get_workload' and machine.info['client_ver'] != OPENBENCH_CONFIG['client_version']:
             expected_ver = OPENBENCH_CONFIG['client_version']
             return JsonResponse({ 'error' : 'Bad Client Version: Expected %d' % (expected_ver)})
 
         # Prompt the worker to soft-restart if its config is out of date
-        if machine.info.get('OPENBENCH_CONFIG_CHECKSUM') != eligibility_fingerprint():
+        if function.__name__ == 'client_get_workload' and machine.info.get('OPENBENCH_CONFIG_CHECKSUM') != eligibility_fingerprint():
             return JsonResponse({ 'error' : 'Server Configuration Changed: Reinitialise Worker' })
 
         # Use the secret token as our soft verification
