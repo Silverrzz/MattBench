@@ -68,8 +68,10 @@ def prepare(node, definition, user):
             if not managed:
                 options = validate_schedule(schedule.files, schedule.settings)
                 if not captured:
-                    if any(options[key] != profile[key] for key in ('bullet_repo', 'bullet_ref')) or options['dataset_format'] != profile['format']:
+                    if options['bullet_repo'] != profile['bullet_repo'] or options['dataset_format'] != profile['format']:
                         raise ValidationError('The source schedule must match the selected profile’s trainer and data format.')
+                    profile = {**profile, 'bullet_ref': options['bullet_ref']}
+                    config['training_profile'] = profile
                     options['training_profile'] = profile
                 config['schedule_snapshot'] = {'name': schedule.name, 'version': schedule.version, 'files': schedule.files, 'settings': options, 'environment': {}}
                 from OpenBench.workflow_training import prepare as training
