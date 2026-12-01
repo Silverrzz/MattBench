@@ -5,7 +5,7 @@ import re
 from django.core.exceptions import ValidationError
 
 
-INPUT_TYPES = ('text', 'branch', 'integer', 'number', 'choice', 'engine', 'network', 'dataset', 'schedule')
+INPUT_TYPES = ('text', 'file_patterns', 'branch', 'integer', 'number', 'choice', 'engine', 'network', 'dataset', 'schedule')
 WORKLOAD_FIELDS = {
     'dev_branch': ('branch', 'text'), 'base_branch': ('branch', 'text'),
     'dev_network': ('network',), 'base_network': ('network',),
@@ -28,7 +28,7 @@ def fields(kind):
     if kind == 'train':
         return {'engine': ('engine',), 'schedule': ('schedule',), 'training.name': ('text',), 'training.priority': ('integer',), 'training.workload_size': ('integer',), 'training.wdl': ('number', 'integer')}
     if kind == 'load_data':
-        return {'dataset': ('dataset',), 'repo': ('text',), 'ref': ('branch', 'text')}
+        return {'dataset': ('dataset',), 'repo': ('text',), 'ref': ('branch', 'text'), 'filter_patterns': ('text',), 'workload': ('integer',)}
     if kind == 'load_network':
         return {'network': ('network',)}
     if kind == 'upload':
@@ -67,6 +67,10 @@ def validate(definition):
         if not isinstance(bindings, dict):
             raise ValidationError('Invalid workflow input bindings.')
         allowed = fields(node['kind'])
+        if node['kind'] == 'load_data':
+            connected = set(node.get('inputs', {}))
+            if 'setting_dataset' in connected and connected.intersection({'setting_repo', 'setting_ref', 'setting_workload'}) or 'setting_workload' in connected and connected.intersection({'setting_repo', 'setting_ref', 'setting_filter_patterns'}):
+                raise ValidationError('Choose one data source for ' + node['name'] + '.')
         if node['kind'] in ('test', 'datagen') and node['config'].get('template') and 'parameters' not in node['config'] and any(field.startswith('parameters.') for field in bindings):
             raise ValidationError('Configure the workload before binding run inputs on ' + node['name'] + '.')
         for field, key in bindings.items():
@@ -105,6 +109,8 @@ def bind_connections(definition, values):
                 node['config'].pop('spec', None)
                 node['config'].pop('files', None)
                 node['config']['schedule_mode'] = 'saved'
+            elif node['kind'] == 'load_data' and path in ('dataset', 'repo', 'workload'):
+                node['config']['provider'] = {'dataset': 'registry', 'repo': 'huggingface', 'workload': 'datagen'}[path]
 
 
 def has_deferred_settings(node, nodes):
@@ -113,17 +119,27 @@ def has_deferred_settings(node, nodes):
 
 def bind_runtime_settings(node, inputs):
     for port, asset in inputs.items():
-        if not port.startswith('setting_') or asset.get('value') is None:
+        if not port.startswith('setting_'):
             continue
         path = port.removeprefix('setting_').replace('__', '.')
+        value = asset.get('value')
+        if node['kind'] == 'load_data' and path == 'dataset' and value is None:
+            sources = asset.get('sources', [])
+            if len(sources) != 1 or not sources[0].get('registry_id'):
+                raise ValidationError('Connect a MattBench dataset selection to ' + node['name'] + '.')
+            value = sources[0]['registry_id']
+        if value is None:
+            continue
         target = node['config']
         for part in path.split('.')[:-1]:
             target = target.setdefault(part, {})
-        target[path.split('.')[-1]] = asset['value']
+        target[path.split('.')[-1]] = value
         if path == 'schedule':
             node['config'].pop('spec', None)
             node['config'].pop('files', None)
             node['config']['schedule_mode'] = 'saved'
+        elif node['kind'] == 'load_data' and path in ('dataset', 'repo', 'workload'):
+            node['config']['provider'] = {'dataset': 'registry', 'repo': 'huggingface', 'workload': 'datagen'}[path]
 
 
 def bind(definition, submitted, user):

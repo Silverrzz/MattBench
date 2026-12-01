@@ -246,7 +246,7 @@ def launch(step, node, outputs):
         kind = config.get('type', 'text')
         value = run.snapshot['input_values'][config['identifier']]
         if value is None:
-            publish(step, value={'type': 'text' if kind == 'choice' else kind, 'value': None})
+            publish(step, value={'type': 'text' if kind in ('choice', 'file_patterns') else kind, 'value': None})
             finish(step, 'completed')
         else:
             if kind == 'network':
@@ -256,7 +256,7 @@ def launch(step, node, outputs):
                 from OpenBench.workflow_assets import dataset_source
                 asset = dataset_source({'provider': 'registry', 'dataset': value}, run.owner)
             else:
-                asset = {'type': 'text' if kind == 'choice' else kind, 'value': value}
+                asset = {'type': 'text' if kind in ('choice', 'file_patterns') else kind, 'value': value}
             publish(step, value=asset)
             finish(step, 'completed')
     elif node['kind'] == 'workflow_output':

@@ -77,6 +77,13 @@ body:has(.wf-editor) { overflow: hidden; }
 .wf-inspector .wf-panel-heading { border-bottom: 1px solid #37373f; padding: 0 16px; }
 #workflow-inspector-body { padding: 18px; }
 .wf-field { display: grid; gap: 7px; margin-bottom: 19px; font-size: 11px; color: #aaaab7; }
+.wf-port-field { display: grid; grid-template-columns: minmax(0, 1fr) 32px; gap: 6px; align-items: end; }
+.wf-port-toggle { display: grid; place-items: center; width: 32px; height: 32px; margin-bottom: 21px; padding: 0; border: 1px solid transparent; border-radius: 5px; background: transparent; color: #aaaab7; cursor: pointer; }
+.wf-port-toggle svg { width: 19px; height: 19px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; }
+.wf-port-toggle:hover { color: #eeeef3; background: #303039; }
+.wf-port-toggle[aria-pressed="true"] { border-color: #537f72; background: #20342f; color: #9ed6c0; }
+.wf-port-toggle:focus-visible { outline: 2px solid #e6a3a8; outline-offset: 2px; }
+.wf-port-toggle:disabled { cursor: not-allowed; }
 #content .wf-field input, #content .wf-field select { min-width: 0; width: 100%; height: 37px; border: 1px solid #41414c; border-radius: 6px; padding: 0 10px; background: #19191f; color: #e4e4ed; font: 12px system-ui, sans-serif; }
 #content .wf-field textarea { width: 100%; min-height: 80px; max-height: 400px; padding: 10px; border: 1px solid #41414c; border-radius: 6px; background: #19191f; color: #e4e4ed; font: 11px/1.7 ui-monospace, monospace; resize: vertical; }
 #content .wf-field textarea:focus { border-color: #d99a9f; outline: none; }

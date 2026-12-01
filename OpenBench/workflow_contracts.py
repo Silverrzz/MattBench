@@ -34,13 +34,13 @@ DEFAULT_OUTPUT = {'datagen': 'data', 'upload': 'data', 'train': 'network', 'test
 def ports(node, include_outcome=True):
     inputs, outputs = copy.deepcopy(PORTS[node['kind']])
     if node['kind'] == 'workflow_input':
-        outputs['value'] = 'text' if node.get('config', {}).get('type', 'text') == 'choice' else node.get('config', {}).get('type', 'text')
+        outputs['value'] = 'text' if node.get('config', {}).get('type', 'text') in ('choice', 'file_patterns') else node.get('config', {}).get('type', 'text')
     elif node['kind'] == 'workflow_output':
         inputs['value'] = node.get('config', {}).get('type', 'text')
     else:
         from OpenBench.workflow_io import fields
         for name, kinds in fields(node['kind']).items():
-            if name in ('parameters.dev_network', 'parameters.base_network', 'dataset', 'network'):
+            if name in ('parameters.dev_network', 'parameters.base_network', 'network') or name == 'dataset' and node['kind'] != 'load_data':
                 continue
             inputs['setting_' + name.replace('.', '__')] = kinds[0] + '?'
     if include_outcome and node['kind'] not in ('workflow_output', 'task'):

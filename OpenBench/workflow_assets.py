@@ -16,11 +16,18 @@ def owned(query, user):
 
 def dataset_source(config, user):
     provider = config.get('provider', 'huggingface')
+    patterns = config.get('filter_patterns')
+    if isinstance(patterns, str):
+        patterns = [line.strip() for line in patterns.splitlines() if line.strip()]
+    if patterns is not None and (not isinstance(patterns, list) or not 1 <= len(patterns) <= 256 or any(not isinstance(item, str) or not item or len(item) > 512 for item in patterns)):
+        raise ValidationError('Choose dataset file patterns.')
     if provider == 'registry':
         row = owned(TrainingDataset.objects.filter(pk=config.get('dataset'), archived=False), user).first()
         if not row:
             raise ValidationError('Choose an available dataset.')
         source = row.snapshot()
+        if patterns is not None:
+            source['patterns'] = patterns
     elif provider == 'datagen':
         row = Test.objects.filter(pk=config.get('workload'), test_mode='DATAGEN', deleted=False).first()
         if not row or not user.is_superuser and row.author != user.username:
@@ -28,7 +35,7 @@ def dataset_source(config, user):
         source = {'provider': 'datagen', 'workload': row.pk}
     elif provider == 'huggingface':
         from OpenBench.training import repo_id
-        patterns = config.get('patterns', ['*'])
+        patterns = patterns if patterns is not None else config.get('patterns', ['*'])
         if isinstance(patterns, str):
             patterns = [line.strip() for line in patterns.splitlines() if line.strip()]
         if not isinstance(patterns, list) or not 1 <= len(patterns) <= 256 or any(not isinstance(item, str) or not item or len(item) > 512 for item in patterns):

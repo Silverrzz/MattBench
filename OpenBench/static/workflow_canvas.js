@@ -101,7 +101,7 @@
     }
     function ports(step, direction) {
         if (step.kind === 'task') return step.config[direction === 0 ? 'inputs' : 'outputs'] || data.ports.task[direction];
-        if (step.kind === 'workflow_input') return direction ? {value: step.config.type === 'choice' ? 'text' : step.config.type || 'text', outcome: 'text'} : {};
+        if (step.kind === 'workflow_input') return direction ? {value: ['choice', 'file_patterns'].includes(step.config.type) ? 'text' : step.config.type || 'text', outcome: 'text'} : {};
         if (step.kind === 'workflow_output') return direction ? {} : {value: step.config.type || 'text'};
         const result = {...data.ports[step.kind][direction]};
         if (step.kind === 'train' && direction === 0 && step.config.stage_inputs) {
@@ -109,7 +109,7 @@
             for (const stage of trainingStages(step)) result[stagePort(stage)] = 'dataset?';
         }
         if (!direction) for (const [path, kinds] of Object.entries(data.setting_ports[step.kind] || {})) {
-            if (['parameters.dev_network', 'parameters.base_network', 'dataset', 'network'].includes(path)) continue;
+            if (['parameters.dev_network', 'parameters.base_network', 'network'].includes(path) || path === 'dataset' && step.kind !== 'load_data') continue;
             result['setting_' + path.replaceAll('.', '__')] = kinds[0] + '?';
         }
         else {
@@ -220,6 +220,17 @@
         if (type === 'checkbox') input.checked = Boolean(value); else input.value = value ?? ''; if (type === 'number') input.step = 'any';
         input.addEventListener('change', () => { remember(); update(type === 'checkbox' ? input.checked : type === 'number' ? Number(input.value) : input.value); renderNodes(); }); wrapper.append(input); root.append(wrapper); return input;
     }
+    function exposeField(step, input, path) {
+        const label = input.closest('label'), row = make('div', undefined, 'wf-port-field');
+        label.replaceWith(row); row.append(label);
+        const button = make('button', undefined, 'wf-port-toggle'); button.type = 'button';
+        const graphic = svg('svg', {viewBox: '0 0 20 20', 'aria-hidden': 'true'});
+        graphic.append(svg('path', {d: 'M6 10h8'}), svg('circle', {cx: 4, cy: 10, r: 2}), svg('circle', {cx: 16, cy: 10, r: 2})); button.append(graphic);
+        const connected = definition.edges.some(edge => edge.to === step.id && edge.input === 'setting_' + path.replaceAll('.', '__'));
+        const update = () => { const active = connected || (step.config.exposed_inputs || []).includes(path); button.setAttribute('aria-pressed', String(active)); button.setAttribute('aria-label', (active ? 'Hide' : 'Expose') + ' workflow input for ' + path.replaceAll('_', ' ')); button.title = connected ? 'Disconnect this port on the canvas before hiding it' : active ? 'Hide workflow input' : 'Expose workflow input'; button.disabled = connected; };
+        button.addEventListener('click', () => { remember(); const selected = step.config.exposed_inputs || []; step.config.exposed_inputs = selected.includes(path) ? selected.filter(value => value !== path) : [...selected, path]; update(); renderNodes(); });
+        row.append(button); update();
+    }
     function section(label) { const details = make('details'); details.append(make('summary', label)); body.append(details); return details; }
     const choices = (items, label) => [{id: '', name: label}, ...items];
     function select(value) { selection = value; inspector.hidden = value === null; for (const [id, item] of nodeElements) item.classList.toggle('is-selected', id === value); if (value !== null) renderInspector(); drawWires(); }
@@ -287,12 +298,12 @@
         const config = step.config, engine = config.engine || definition.engine, profileId = config.profile || definition.profile;
         if (step.kind === 'workflow_input' || step.kind === 'workflow_output') {
             field(body, 'Identifier', config.identifier || '', value => { config.identifier = value; });
-            const inputTypes = ['text', 'branch', 'integer', 'number', 'choice', 'engine', 'network', 'dataset', 'schedule'];
+            const inputTypes = ['text', 'file_patterns', 'branch', 'integer', 'number', 'choice', 'engine', 'network', 'dataset', 'schedule'];
             const outputTypes = ['text', 'branch', 'integer', 'number', 'engine', 'network', 'dataset', 'schedule', 'parameters', 'checkpoint', 'metrics', 'artifact'];
-            field(body, 'Value type', config.type || 'text', value => { config.type = value; renderInspector(); }, (step.kind === 'workflow_input' ? inputTypes : outputTypes).map(id => ({id, name: id[0].toUpperCase() + id.slice(1)})));
+            field(body, 'Value type', config.type || 'text', value => { config.type = value; renderInspector(); }, (step.kind === 'workflow_input' ? inputTypes : outputTypes).map(id => ({id, name: id === 'file_patterns' ? 'File patterns' : id[0].toUpperCase() + id.slice(1)})));
             if (step.kind === 'workflow_input') {
                 field(body, 'Required', config.required !== false, value => { config.required = value; }, null, 'checkbox');
-                field(body, 'Default value', config.default ?? '', value => { config.default = value; });
+                field(body, 'Default value', config.default ?? '', value => { config.default = value; }, null, config.type === 'file_patterns' ? 'textarea' : 'text');
                 if (config.type === 'choice') field(body, 'Choices, one per line', (config.choices || []).join('\n'), value => { config.choices = value.split('\n').map(line => line.trim()).filter(Boolean); }, null, 'textarea');
             }
             body.append(make('p', step.kind === 'workflow_input' ? 'This value is requested when the workflow starts.' : 'The connected value appears in the run report.', 'wf-inline-note'));
@@ -319,11 +330,13 @@
         if (step.kind === 'load_data') {
             field(body, 'Source', config.provider || 'huggingface', value => { config.provider = value; renderInspector(); }, [{id: 'huggingface', name: 'Hugging Face'}, {id: 'registry', name: 'Dataset library'}, {id: 'datagen', name: 'Datagen workload'}]);
             if (!config.provider || config.provider === 'huggingface') {
-                field(body, 'Repository', config.repo, value => { config.repo = value; }).placeholder = 'username/dataset';
-                field(body, 'Revision', config.ref || 'main', value => { config.ref = value; });
-                field(body, 'File patterns', (config.patterns || ['*']).join('\n'), value => { config.patterns = value.split('\n').filter(Boolean); }, null, 'textarea');
-            } else if (config.provider === 'registry') field(body, 'Dataset', config.dataset, value => { config.dataset = value; }, choices(data.datasets, 'Choose dataset'));
-            else field(body, 'Datagen workload', config.workload, value => { config.workload = Number(value); }, choices(data.datagens, 'Choose workload'));
+                const repository = field(body, 'Repository', config.repo, value => { config.repo = value; }); repository.placeholder = 'username/dataset'; exposeField(step, repository, 'repo');
+                exposeField(step, field(body, 'Revision', config.ref || 'main', value => { config.ref = value; }), 'ref');
+                exposeField(step, field(body, 'File patterns', (config.patterns || ['*']).join('\n'), value => { config.patterns = value.split('\n').filter(Boolean); }, null, 'textarea'), 'filter_patterns');
+            } else if (config.provider === 'registry') {
+                exposeField(step, field(body, 'Dataset', config.dataset, value => { config.dataset = value; }, choices(data.datasets, 'Choose dataset')), 'dataset');
+                exposeField(step, field(body, 'File patterns override', Array.isArray(config.filter_patterns) ? config.filter_patterns.join('\n') : config.filter_patterns || '', value => { if (value.trim()) config.filter_patterns = value; else delete config.filter_patterns; }, null, 'textarea'), 'filter_patterns');
+            } else exposeField(step, field(body, 'Datagen workload', config.workload, value => { config.workload = Number(value); }, choices(data.datagens, 'Choose workload')), 'workload');
         }
         if (step.kind === 'load_parameters') {
             field(body, 'Source', config.provider || 'inline', value => { config.provider = value; renderInspector(); }, [{id: 'inline', name: 'Paste SPSA outputs'}, {id: 'spsa', name: 'SPSA workload'}]);
@@ -647,10 +660,10 @@
         for (const item of runInputs) {
             const label = make('label', item.name, 'wf-field');
             const options = item.type === 'choice' ? (item.choices || []).map(value => ({id: value, name: value})) : item.type === 'engine' ? data.engines : item.type === 'network' ? data.networks.map(row => ({id: row.sha256, name: row.name + ' · ' + row.engine})) : item.type === 'dataset' ? data.datasets : item.type === 'schedule' ? data.schedules : null;
-            const input = make(options ? 'select' : 'input'); input.name = item.id; input.required = item.required !== false;
+            const input = make(options ? 'select' : item.type === 'file_patterns' ? 'textarea' : 'input'); input.name = item.id; input.required = item.required !== false;
             if (options) input.append(...choices(options, 'Choose ' + item.name).map(option => new Option(option.name, String(option.id))));
             else if (item.type === 'integer' || item.type === 'number') { input.type = 'number'; input.step = item.type === 'integer' ? '1' : 'any'; }
-            else input.type = 'text';
+            else if (item.type !== 'file_patterns') input.type = 'text';
             input.value = item.default ?? ''; label.append(input); runFields.append(label);
         }
         runDialog.showModal();
