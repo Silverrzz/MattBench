@@ -1,4 +1,7 @@
 body { min-width: 0; }
+.wf-expose-input { align-self: flex-start; margin-top: 6px; padding: 4px 9px; border: 1px solid #555562; border-radius: 5px; background: transparent; color: #c7c8d0; font-size: 12px; cursor: pointer; }
+.wf-expose-input[aria-pressed="true"] { border-color: #84b9a9; color: #9ed6c0; }
+.wf-expose-input:disabled { opacity: .65; cursor: not-allowed; }
 #sidebar, #content-header, .sidebar-backdrop, .skip-link, nav[aria-label="Training"], .page-heading, footer { display: none !important; }
 #content-parent { margin-left: 0; }
 #main-content { padding: 0; }

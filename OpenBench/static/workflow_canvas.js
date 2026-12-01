@@ -118,6 +118,19 @@
         }
         return result;
     }
+    function visiblePorts(step, direction) {
+        const available = ports(step, direction), shown = {};
+        for (const [key, kind] of Object.entries(available)) {
+            const connected = definition.edges.some(edge => direction ? edge.from === step.id && edge.output === key : edge.to === step.id && edge.input === key);
+            if (!direction && key.startsWith('setting_')) {
+                const path = key.slice('setting_'.length).replaceAll('__', '.');
+                if (!connected && !(step.config.exposed_inputs || []).includes(path)) continue;
+            }
+            if (direction && !['workflow_output', 'task'].includes(step.kind) && !(key in data.ports[step.kind][1]) && !connected && !(step.config.exposed_outputs || []).includes(key)) continue;
+            shown[key] = kind;
+        }
+        return shown;
+    }
     const baseType = kind => kind.replace('?', '').replace('[]', '');
     const compatibleTypes = (source, target) => source === target || target === 'artifact' || source === 'text' && target === 'branch' || source === 'integer' && target === 'number';
     function outcomes(step) { return [...new Set([...(['test', 'decision', 'approval'].includes(step.kind) ? ['pass', 'fail'] : ['completed']), ...definition.edges.filter(edge => edge.from === step.id && !edge.output).flatMap(edge => edge.on), ...(step.config.outcome_ports || [])])]; }
@@ -174,7 +187,7 @@
             const sockets = make('div', undefined, 'wf-node-sockets');
             for (const direction of [0, 1]) {
                 const column = make('div', undefined, direction ? 'wf-socket-outputs' : 'wf-socket-inputs');
-                for (const [key, kind] of Object.entries(ports(step, direction))) {
+                for (const [key, kind] of Object.entries(visiblePorts(step, direction))) {
                     const stageIndex = step.kind === 'train' && direction === 0 ? trainingStages(step).findIndex(stage => stagePort(stage) === key) : -1;
                     const settingsLabel = ({setting_parameters__dev_branch: 'Candidate branch', setting_parameters__base_branch: 'Baseline branch', setting_parameters__dev_options: 'Candidate options', setting_parameters__base_options: 'Baseline options', setting_training__name: 'Network name', setting_training__priority: 'Priority', setting_training__workload_size: 'Workload size', setting_training__wdl: 'WDL', setting_engine: 'Engine', setting_schedule: 'Schedule'})[key];
                     const slot = make('div', (stageIndex >= 0 ? `Stage ${stageIndex + 1} data` : settingsLabel || assetNames[key] || key.replace('setting_parameters__', '').replaceAll('_', ' ')) + (kind.includes('[]') ? ' +' : ''), 'wf-socket'); slot.style.setProperty('--asset-color', assetColors[baseType(kind)] || '#adb2be');
@@ -239,6 +252,10 @@
             configFrame.title = label; configFrame.src = url + (url.includes('?') ? '&' : '?') + 'workflow=1'; configDialog.showModal();
         }); body.append(button);
     }
+    function editorPorts(step) {
+        const connected = definition.edges.filter(edge => edge.to === step.id && edge.input?.startsWith('setting_')).map(edge => edge.input.slice('setting_'.length).replaceAll('__', '.'));
+        return {exposed_inputs: [...new Set([...(step.config.exposed_inputs || []), ...connected])], connected_inputs: connected, setting_ports: data.setting_ports[step.kind] || {}};
+    }
     function scheduleStages(spec) {
         if (!spec) return [];
         const boundaries = [...new Set([...spec.lr_stages, ...spec.wdl_stages].map(stage => stage.start).concat(spec.superbatches + 1))].sort((a, b) => a - b);
@@ -287,8 +304,9 @@
             const values = {...(engineName ? {dev_engine: engineName} : {}), ...parameters};
             if (config.games && !('datagen_max_games' in values)) values.datagen_max_games = String(config.games);
             if (config.control && config.control !== 'template' && !('dev_time_control' in values)) values.dev_time_control = values.base_time_control = config.control === 'nodes' ? 'N=' + (config.nodes || 25000) : config.time_control || (config.control === 'ltc' ? '60.0+0.6' : '10.0+0.1');
-            configure('Configure ' + ({test: 'test', tune: 'tune', datagen: 'datagen'}[step.kind]), '/' + step.kind + '/new/', {values, preset: config.preset, edited: config.edited || []}, result => {
+            configure('Configure ' + ({test: 'test', tune: 'tune', datagen: 'datagen'}[step.kind]), '/' + step.kind + '/new/', {values, preset: config.preset, edited: config.edited || [], ...editorPorts(step)}, result => {
                 config.parameters = result.values; config.preset = result.preset; config.edited = result.edited;
+                config.exposed_inputs = result.exposed_inputs || [];
                 config.engine = data.engines.find(row => row.name === result.values.dev_engine)?.id || '';
                 config.control = 'template'; delete config.games;
             });
@@ -386,8 +404,9 @@
             values.training_profile = profileId;
             const scheduleOption = sourceMode === 'saved' ? null : {id: '@workflow', name: 'Node schedule', scope: 'Workflow', engine, profile: profileId, stages: stages.map(stage => stage.start == null ? {start: null, end: null} : stage), workloads: sourceMode === 'builder'};
             const connectedStages = stages.map(range => Boolean(step.inputs[config.stage_inputs ? stagePort(range) : 'dataset']));
-            configure('Configure training run', '/training/new/', {values, schedule: scheduleOption, checkpoint_input: true, connected_stages: connectedStages}, result => {
+            configure('Configure training run', '/training/new/', {values, schedule: scheduleOption, checkpoint_input: true, connected_stages: connectedStages, ...editorPorts(step)}, result => {
                 config.training = result.values; config.engine = result.values.engine;
+                config.exposed_inputs = result.exposed_inputs || [];
                 if (result.values.schedule !== '@workflow') { config.schedule = result.values.schedule; config.schedule_mode = 'saved'; delete config.spec; delete config.files; config.profile = data.schedules.find(row => row.id === config.schedule)?.profile || profileId; }
                 if (config.stage_inputs) config.training_stage_ranges = structuredClone(trainingStages(step));
             });
@@ -409,6 +428,20 @@
             jsonField(io, 'Input ports', config.inputs || {data: 'artifact[]?'}, value => { changePorts(step, 0, value); }, value => validatePorts(0, value));
             jsonField(io, 'Output ports', config.outputs || {artifact: 'artifact'}, value => { changePorts(step, 1, value); }, value => validatePorts(1, value));
             jsonField(io, 'Output patterns', config.files || {artifact: 'outputs/*'}, value => { config.files = value; });
+        }
+        const optionalInputs = Object.keys(ports(step, 0)).filter(key => key.startsWith('setting_'));
+        const optionalOutputs = Object.keys(ports(step, 1)).filter(key => !['workflow_output', 'task'].includes(step.kind) && !(key in data.ports[step.kind][1]));
+        if (optionalInputs.length || optionalOutputs.length) {
+            const portSettings = section('Visible ports');
+            portSettings.append(make('p', 'Show ports for values you want to connect. Connected ports stay visible.', 'wf-inline-note'));
+            for (const [direction, keys] of [[0, optionalInputs], [1, optionalOutputs]]) for (const key of keys) {
+                const path = direction ? key : key.slice('setting_'.length).replaceAll('__', '.');
+                const setting = direction ? 'exposed_outputs' : 'exposed_inputs';
+                const connected = definition.edges.some(edge => direction ? edge.from === step.id && edge.output === key : edge.to === step.id && edge.input === key);
+                const label = (direction ? 'Output: ' : 'Input: ') + path.replace('parameters.', '').replace('training.', '').replaceAll('_', ' ');
+                const checkbox = field(portSettings, label, connected || (config[setting] || []).includes(path), value => { config[setting] = (config[setting] || []).filter(item => item !== path); if (value) config[setting].push(path); }, null, 'checkbox');
+                if (connected) { checkbox.disabled = true; checkbox.title = 'Disconnect this port before hiding it.'; }
+            }
         }
         if (['datagen', 'train', 'test', 'tune', 'convert', 'split', 'task', 'upload'].includes(step.kind)) {
             const worker = section('Worker settings');
@@ -463,10 +496,10 @@
         if (!source || !target || (control ? !outcomes(source).includes(output.slice(1)) : !ports(source, 1)[output])) { resetInteraction(); drawWires(); return; }
         if (from === to || ancestors(from).has(to)) { feedback.textContent = 'Connections cannot form a loop.'; feedback.dataset.error = 'true'; return; }
         if (!input) {
-            const compatible = Object.entries(ports(target, 0)).filter(([key, kind]) => compatibleTypes(ports(source, 1)[output], baseType(kind)));
+            const compatible = Object.entries(visiblePorts(target, 0)).filter(([key, kind]) => compatibleTypes(ports(source, 1)[output], baseType(kind)));
             input = control ? '@control' : compatible.length === 1 ? compatible[0][0] : null;
         }
-        if (!input || control && input !== '@control' || !control && (!ports(target, 0)[input] || !compatibleTypes(ports(source, 1)[output], baseType(ports(target, 0)[input])))) { feedback.textContent = 'Connect to an input with a matching value type.'; feedback.dataset.error = 'true'; return; }
+        if (!input || control && input !== '@control' || !control && (!visiblePorts(target, 0)[input] || !compatibleTypes(ports(source, 1)[output], baseType(ports(target, 0)[input])))) { feedback.textContent = 'Connect to an input with a matching value type.'; feedback.dataset.error = 'true'; return; }
         const existing = definition.edges.find(edge => edge.from === from && edge.to === to && (control ? !edge.output : edge.output === output && edge.input === input));
         if (existing && (!control || existing.on.includes(output.slice(1)))) { resetInteraction(); renderNodes(); select(to); return; }
         if (!control && !ports(target, 0)[input].includes('[]') && definition.edges.some(edge => edge.to === to && edge.input === input)) { feedback.textContent = 'This input already has a source. Use Merge datasets to combine data.'; return; }
