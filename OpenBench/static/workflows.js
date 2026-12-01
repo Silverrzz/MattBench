@@ -2,13 +2,12 @@
     const form = document.getElementById('workflow-run');
     if (!form) return;
     const byId = id => document.getElementById('workflow-' + id);
-    const feedback = byId('feedback'), viewport = byId('graph-viewport'), space = byId('graph-space'), world = byId('graph-world'), nodes = byId('graph-nodes'), edges = byId('graph-edges');
+    const feedback = byId('feedback'), flow = byId('flow');
     const token = form.querySelector('[name=csrfmiddlewaretoken]').value;
     const make = (tag, text, className) => { const node = document.createElement(tag); if (text !== undefined) node.textContent = text; if (className) node.className = className; return node; };
-    const svg = (tag, attrs) => { const node = document.createElementNS('http://www.w3.org/2000/svg', tag); for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, value); return node; };
     const iconNames = {workflow_input: 'arrow-right-to-bracket', workflow_output: 'flag-checkered', load_data: 'folder-open', load_parameters: 'sliders', load_network: 'microchip', load_checkpoint: 'floppy-disk', load_artifact: 'file', datagen: 'database', merge: 'code-merge', select: 'filter', split: 'code-branch', convert: 'arrows-rotate', tune: 'sliders', task: 'terminal', upload: 'cloud-arrow-up', train: 'bolt', test: 'chess-knight', decision: 'code-branch', approval: 'hand'};
     const kindNames = {workflow_input: 'Workflow input', workflow_output: 'Workflow output', load_data: 'Load data', load_parameters: 'Load parameters', load_network: 'Load network', load_checkpoint: 'Load checkpoint', load_artifact: 'Load artifact', datagen: 'Generate data', merge: 'Merge datasets', select: 'Select files', split: 'Split dataset', convert: 'Convert dataset', tune: 'SPSA tune', task: 'Custom task', upload: 'Upload dataset', train: 'Train network', test: 'Engine test', decision: 'Condition', approval: 'Approval'};
-    let data = JSON.parse(byId('run-data').textContent), selected = null, zoom = 1, dimensions = {width: 1, height: 1}, initialFit = false;
+    let data = JSON.parse(byId('run-data').textContent), selected = null;
     const endpoint = `/workflows/runs/${data.id}/`;
     const title = value => String(value || '').toLowerCase().replaceAll('_', ' ').replace(/\b\w/g, char => char.toUpperCase());
     const icon = name => { const node = make('i', undefined, 'fa-solid fa-' + name); node.setAttribute('aria-hidden', 'true'); return node; };
@@ -70,66 +69,38 @@
             button.hidden = value === 'pause' ? data.state !== 'RUNNING' : value === 'resume' ? data.state !== 'PAUSED' : !['RUNNING', 'PAUSED'].includes(data.state);
         }
     }
-    function positions() {
-        const saved = data.layout?.nodes || {}, result = {}, levels = new Map();
+    function renderFlow() {
+        const focused = document.activeElement?.dataset?.step;
+        const steps = new Map(data.steps.map(step => [step.id, step])), levels = new Map(), groups = new Map();
         const level = (id, seen = new Set()) => {
             if (levels.has(id)) return levels.get(id);
             if (seen.has(id)) return 0;
-            const parents = (data.edges || []).filter(edge => edge.to === id).map(edge => edge.from);
+            const parents = (data.edges || []).filter(edge => edge.to === id && steps.has(edge.from)).map(edge => edge.from);
             const value = parents.length ? 1 + Math.max(...parents.map(parent => level(parent, new Set([...seen, id])))) : 0;
             levels.set(id, value); return value;
         };
-        const rows = new Map();
-        for (const step of data.steps) {
-            const savedPoint = saved[step.id];
-            if (savedPoint && Number.isFinite(savedPoint.x) && Number.isFinite(savedPoint.y)) result[step.id] = {x: savedPoint.x, y: savedPoint.y};
-            else { const column = level(step.id), row = rows.get(column) || 0; rows.set(column, row + 1); result[step.id] = {x: column * 300, y: row * 160}; }
+        for (const step of data.steps) { const index = level(step.id); if (!groups.has(index)) groups.set(index, []); groups.get(index).push(step); }
+        byId('flow-count').textContent = `${data.steps.length} ${data.steps.length === 1 ? 'step' : 'steps'}`;
+        flow.replaceChildren();
+        for (const [index, group] of [...groups.entries()].sort((a, b) => a[0] - b[0])) {
+            const stage = make('section', undefined, 'wr-flow-stage'), marker = make('span', String(index + 1).padStart(2, '0'), 'wr-flow-marker'), content = make('div', undefined, 'wr-flow-content'), label = make('div', undefined, 'wr-flow-label'), cards = make('div', undefined, 'wr-flow-cards');
+            label.append(make('strong', index === 0 ? 'Starting points' : group.length > 1 ? 'Parallel paths' : 'Next step'));
+            if (group.length > 1) label.append(make('span', `${group.length} steps`));
+            for (const step of group) {
+                const button = make('button', undefined, 'wr-node'); button.type = 'button'; button.dataset.tone = tone(step); button.dataset.step = step.id; button.setAttribute('aria-pressed', String(step.id === selected)); button.setAttribute('aria-label', `${step.name}: ${status(step)}. ${stepMessage(step)}`);
+                const head = make('span', undefined, 'wr-node-top'), symbol = make('span', undefined, 'wr-node-icon'), copy = make('span', undefined, 'wr-node-copy');
+                symbol.append(icon(iconNames[step.kind] || 'circle-nodes')); copy.append(make('span', kindNames[step.kind] || title(step.kind), 'wr-node-kind'), make('span', step.name, 'wr-node-name')); head.append(symbol, copy);
+                const lower = make('span', undefined, 'wr-node-bottom'); lower.append(make('span', stepMessage(step), 'wr-node-message'), badge(status(step), tone(step))); button.append(head, lower);
+                const incoming = (data.edges || []).filter(edge => edge.to === step.id && steps.has(edge.from));
+                const parents = [...new Set(incoming.map(edge => { const parent = steps.get(edge.from), route = (edge.on || []).filter(value => !['completed'].includes(value)); return parent.name + (route.length && route.length < 5 && ['test', 'decision', 'approval'].includes(parent.kind) ? ' · ' + route.map(title).join(' / ') : ''); }))];
+                if (parents.length) { const dependency = make('span', 'From ' + parents.join(' · '), 'wr-node-dependencies'); dependency.title = parents.join(', '); button.append(dependency); }
+                const amount = progress(step);
+                if (amount) { const track = make('span', undefined, 'wr-node-progress'), fill = make('span'); fill.style.width = amount.value + '%'; track.append(fill); button.append(track); }
+                button.addEventListener('click', () => { selected = step.id; renderFlow(); renderDetail(); }); cards.append(button);
+            }
+            content.append(label, cards); stage.append(marker, content); flow.append(stage);
         }
-        const all = Object.values(result);
-        const minX = all.length ? Math.min(...all.map(point => point.x)) : 0, minY = all.length ? Math.min(...all.map(point => point.y)) : 0;
-        for (const point of all) { point.x = Math.max(0, point.x - minX) + 55; point.y = Math.max(0, point.y - minY) + 55; }
-        return result;
-    }
-    function setZoom(value) {
-        zoom = Math.max(.15, Math.min(1.6, value));
-        world.style.transform = `scale(${zoom})`;
-        space.style.width = Math.ceil(dimensions.width * zoom) + 'px'; space.style.height = Math.ceil(dimensions.height * zoom) + 'px';
-        byId('fit').textContent = Math.round(zoom * 100) + '%';
-    }
-    function fit() { setZoom(Math.min(1, (viewport.clientWidth - 35) / dimensions.width, (viewport.clientHeight - 35) / dimensions.height)); viewport.scrollLeft = 0; viewport.scrollTop = 0; }
-    function renderGraph() {
-        const scrollX = viewport.scrollLeft, scrollY = viewport.scrollTop, focused = document.activeElement?.dataset?.step, points = positions();
-        const steps = new Map(data.steps.map(step => [step.id, step]));
-        nodes.replaceChildren(); edges.replaceChildren();
-        const all = Object.values(points);
-        dimensions = {width: Math.max(400, ...all.map(point => point.x + 280)), height: Math.max(300, ...all.map(point => point.y + 165))};
-        world.style.width = dimensions.width + 'px'; world.style.height = dimensions.height + 'px';
-        const rectangles = Object.entries(points).map(([id, point]) => ({id, left: point.x, top: point.y, right: point.x + 218, bottom: point.y + 105}));
-        const route = window.MattBenchRouting?.create(rectangles);
-        for (const edge of data.edges || []) {
-            const from = points[edge.from], to = points[edge.to], source = steps.get(edge.from);
-            if (!from || !to || !source) continue;
-            const horizontal = Math.abs(to.x - from.x) >= Math.abs(to.y - from.y);
-            const start = horizontal ? {x: from.x + (to.x >= from.x ? 218 : 0), y: from.y + 52} : {x: from.x + 109, y: from.y + (to.y >= from.y ? 105 : 0)};
-            const end = horizontal ? {x: to.x + (to.x >= from.x ? 0 : 218), y: to.y + 52} : {x: to.x + 109, y: to.y + (to.y >= from.y ? 0 : 105)};
-            const fallback = `M${start.x},${start.y} L${end.x},${end.y}`;
-            const path = svg('path', {d: route ? route(start, end, horizontal, edge.from, edge.to).path : fallback, class: 'wr-edge'});
-            path.dataset.tone = tone(source); path.dataset.active = String(!source.outcome || (edge.on || []).includes(source.outcome));
-            const tooltip = svg('title', {}); tooltip.textContent = `${source.name} → ${steps.get(edge.to)?.name || 'step'}${edge.output ? ' · ' + edge.output.replaceAll('_', ' ') : ''}`; path.append(tooltip); edges.append(path);
-        }
-        for (const step of data.steps) {
-            const point = points[step.id], button = make('button', undefined, 'wr-node');
-            button.type = 'button'; button.style.left = point.x + 'px'; button.style.top = point.y + 'px'; button.dataset.tone = tone(step); button.dataset.step = step.id; button.setAttribute('aria-pressed', String(step.id === selected)); button.setAttribute('aria-label', `${step.name}: ${status(step)}. ${stepMessage(step)}`);
-            const head = make('span', undefined, 'wr-node-top'), symbol = make('span', undefined, 'wr-node-icon'), copy = make('span', undefined, 'wr-node-copy');
-            symbol.append(icon(iconNames[step.kind] || 'circle-nodes')); copy.append(make('span', kindNames[step.kind] || title(step.kind), 'wr-node-kind'), make('span', step.name, 'wr-node-name')); head.append(symbol, copy);
-            const lower = make('span', undefined, 'wr-node-bottom'); lower.append(make('span', stepMessage(step), 'wr-node-message'), badge(status(step), tone(step))); button.append(head, lower);
-            const amount = progress(step);
-            if (amount) { const track = make('span', undefined, 'wr-node-progress'), fill = make('span'); fill.style.width = amount.value + '%'; track.append(fill); button.append(track); }
-            button.addEventListener('click', () => { selected = step.id; renderGraph(); renderDetail(); }); nodes.append(button);
-        }
-        setZoom(zoom);
-        if (focused) nodes.querySelector(`[data-step="${CSS.escape(focused)}"]`)?.focus({preventScroll: true});
-        if (!initialFit) { initialFit = true; requestAnimationFrame(fit); } else { viewport.scrollLeft = scrollX; viewport.scrollTop = scrollY; }
+        if (focused) flow.querySelector(`[data-step="${CSS.escape(focused)}"]`)?.focus({preventScroll: true});
     }
     function fact(list, label, value) { const row = make('div'), key = make('dt', label), result = make('dd', value); row.append(key, result); list.append(row); }
     function renderDetail() {
@@ -188,10 +159,9 @@
     }
     function render() {
         if (!selected || !data.steps.some(step => step.id === selected)) selected = (data.steps.find(step => step.state === 'WAITING') || data.steps.find(step => step.state === 'RUNNING') || data.steps.find(step => tone(step) === 'error') || data.steps[0])?.id || null;
-        renderOverview(); renderGraph(); renderDetail(); renderInputs(); renderReport();
+        renderOverview(); renderFlow(); renderDetail(); renderInputs(); renderReport();
     }
     form.querySelectorAll('[data-run-action]').forEach(button => button.addEventListener('click', () => action(button.dataset.runAction)));
-    byId('zoom-out').addEventListener('click', () => setZoom(zoom / 1.2)); byId('zoom-in').addEventListener('click', () => setZoom(zoom * 1.2)); byId('fit').addEventListener('click', fit);
     async function refresh() {
         try { data = await request(endpoint + '?format=json'); feedback.textContent = ''; render(); }
         catch (error) { feedback.textContent = error.message; }
