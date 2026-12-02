@@ -328,6 +328,9 @@ def kill_tree(process):
 def command(args, cwd, environment, reporter, trusted=False, cpu_threads=None):
     reporter.check()
     arguments, child_env, container = (args, environment, None) if trusted else isolated_command(args, cwd, environment, reporter, cpu_threads)
+    toolchain = environment.get('MATTBENCH_RUSTUP_TOOLCHAIN')
+    if toolchain and not container and Path(arguments[0]).name.lower() in ('cargo', 'cargo.exe', 'rustc', 'rustc.exe'):
+        arguments = [environment['MATTBENCH_RUSTUP_EXECUTABLE'], 'run', toolchain, *arguments]
     arguments = native_command(arguments, cwd, child_env)
     process_record = reporter.directory.parent / ('.process-' + reporter.directory.name + '-' + uuid.uuid4().hex + '.json')
     write_json(process_record, {'pid': None, 'created': None, 'container': container})
@@ -380,6 +383,35 @@ def command(args, cwd, environment, reporter, trusted=False, cpu_threads=None):
                 raise SystemExit('Execution container cleanup could not be confirmed. The worker will reconcile it on restart.') from None
         process_record.unlink(missing_ok=True)
         process.stdout.close()
+
+
+def prepare_rust_toolchain(job, directory, environment, reporter):
+    info = job['worker_info']
+    minimum = job['snapshot']['settings'].get('training_profile', {}).get('rust_minimum', '')
+    if not minimum or info.get('execution_image'):
+        return
+    if not re.fullmatch(r'\d+\.\d+\.\d+', minimum):
+        raise RuntimeError('The training profile has an invalid Rust toolchain version.')
+    reported = re.search(r'rustc (\d+)\.(\d+)\.(\d+)', info.get('runtime', {}).get('rust', ''))
+    executable = shutil.which('rustup') if 'rustup-toolchains-v1' in info.get('capabilities', []) else None
+    if not executable:
+        if reported and tuple(map(int, reported.groups())) >= tuple(map(int, minimum.split('.'))):
+            return
+        raise RuntimeError('This training profile requires Rust %s or a worker with rustup.' % minimum)
+    reporter.update(preparation_step='Preparing Rust ' + minimum)
+    reporter.write('Preparing Rust %s for this training job.\n' % minimum)
+    installed = subprocess.run([executable, 'toolchain', 'list'], env=environment, capture_output=True, text=True, timeout=30, check=True).stdout.splitlines()
+    if not any(line.split()[0] == minimum or line.split()[0].startswith(minimum + '-') for line in installed if line.split()):
+        command([executable, 'toolchain', 'install', minimum, '--profile', 'minimal', '--no-self-update'], directory, environment, reporter, trusted=True)
+    environment['MATTBENCH_RUSTUP_TOOLCHAIN'] = minimum
+    environment['MATTBENCH_RUSTUP_EXECUTABLE'] = executable
+    environment['RUSTUP_TOOLCHAIN'] = minimum
+    environment['PATH'] = str(Path(executable).parent) + os.pathsep + environment.get('PATH', '')
+    version = command(['rustc', '--version'], directory, environment, reporter, trusted=True).strip()
+    actual = re.search(r'rustc (\d+)\.(\d+)\.(\d+)', version)
+    if not actual or tuple(map(int, actual.groups())) < tuple(map(int, minimum.split('.'))):
+        raise RuntimeError('The selected Rust toolchain does not satisfy the training profile.')
+    info.setdefault('runtime', {})['training_rust_toolchain'] = version
 
 
 def download_dataset(connection, job, directory, reporter):
@@ -783,6 +815,7 @@ def execute(connection, job, root, pawnocchio):
         for signum in (signal.SIGINT, signal.SIGTERM):
             previous_handlers[signum] = signal.signal(signum, interrupt)
         environment = child_environment(directory, job)
+        prepare_rust_toolchain(job, directory, environment, reporter)
         if job['snapshot'].get('workflow'):
             environment['MATTBENCH_THREADS'] = str(min(255, int(job['worker_info']['threads'])))
         if job['snapshot']['settings']['backend'] == 'cuda' and not job['worker_info'].get('execution_image'):
@@ -867,6 +900,9 @@ def execute(connection, job, root, pawnocchio):
         if build[0] == 'cargo' and '--locked' not in build and '--frozen' not in build:
             build.append('--frozen' if job['worker_info'].get('execution_image') else '--locked')
         environment.update(snapshot.get('environment', {}))
+        if environment.get('MATTBENCH_RUSTUP_TOOLCHAIN'):
+            environment['RUSTUP_TOOLCHAIN'] = environment['MATTBENCH_RUSTUP_TOOLCHAIN']
+            environment['PATH'] = str(Path(environment['MATTBENCH_RUSTUP_EXECUTABLE']).parent) + os.pathsep + environment.get('PATH', '')
         if snapshot['settings']['backend'] == 'rocm':
             overrides = {key: value for key, value in environment.items() if key.startswith('HSA_OVERRIDE_GFX_VERSION') and rocm_environment_variable(key)}
             if platform.system() == 'Linux' and not overrides and re.search(r'\b(?:gfx1032|RX\s*6600(?:\s*XT)?)\b', job['worker_info']['gpu'], re.I):
@@ -1120,6 +1156,12 @@ def main(argv=None, worker_config=None, gpu_info=None):
     except ImportError:
         from resource_policy import topology
     info = {'workflow_protocol': 1, 'workflow_threads': len(topology()['logical']), 'cpu_topology': topology(), 'protocol': 4, 'capabilities': ['training-workloads', 'typed-assignments', 'multi-dataset-stages', 'wakformat-v1', 'profile-dataset-tools-v1', 'workflow-assets-v1'], 'gpu': gpu_name, 'device': args.device, 'backend': args.backend, 'vram_gb': vram, 'threads': args.threads, 'disk_gb': shutil.disk_usage(args.directory).free / 1024 ** 3, 'execution_image': args.execution_image, 'memory_gb': args.memory_gb, 'runtime': runtime_info(None, args.execution_image, compiler=args.backend != 'cpu')}
+    if not args.execution_image and args.backend != 'cpu' and shutil.which('rustup'):
+        try:
+            subprocess.run(['rustup', '--version'], capture_output=True, check=True, timeout=15)
+            info['capabilities'].append('rustup-toolchains-v1')
+        except (OSError, subprocess.SubprocessError):
+            pass
     info['runtime']['gpu_driver'] = driver_version.strip()
     if not registration['registered'] or worker_config is not None:
         payload = {'username': username, 'name': args.name, 'info': json.dumps(info), 'worker': registration['worker'], 'token': registration['token'], 'mode': args.mode}

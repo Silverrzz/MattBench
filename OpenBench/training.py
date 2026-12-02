@@ -65,7 +65,7 @@ def worker_requirement_errors(info, config, disk_required=None, dataset=None):
             errors.append('Update this worker to support %s (%s).' % (provider['label'], capability))
     minimum = config.get('training_profile', {}).get('rust_minimum')
     reported = re.search(r'rustc (\d+)\.(\d+)\.(\d+)', info.get('runtime', {}).get('rust', ''))
-    if minimum and reported and tuple(map(int, reported.groups())) < tuple(map(int, minimum.split('.'))):
+    if minimum and not info.get('execution_image') and (not reported or tuple(map(int, reported.groups())) < tuple(map(int, minimum.split('.')))) and 'rustup-toolchains-v1' not in info.get('capabilities', []):
         errors.append('This training profile requires Rust %s or newer.' % minimum)
     if dataset and has_multiple_sources(dataset) and 'multi-dataset-stages' not in info.get('capabilities', []):
         errors.append('Update this worker to support multiple datasets per stage.')
