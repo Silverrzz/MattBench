@@ -19,7 +19,8 @@ class TrainingProfile(models.Model):
 
 class Workflow(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
-    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, blank=True)
+    engine = models.ForeignKey('OpenBench.EngineConfig', on_delete=models.PROTECT, null=True, blank=True)
     name = models.CharField(max_length=128)
     version = models.PositiveIntegerField(default=1)
     definition = models.JSONField(default=dict)
@@ -28,6 +29,10 @@ class Workflow(models.Model):
 
     class Meta:
         ordering = ['-updated']
+
+    @property
+    def scope(self):
+        return 'personal' if self.owner_id else 'engine' if self.engine_id else 'global'
 
 
 class WorkflowRun(models.Model):

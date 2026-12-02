@@ -5,7 +5,7 @@ import uuid
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import ObjectDoesNotExist, PermissionDenied, ValidationError
 from django.db import IntegrityError, transaction
-from django.db.models import F
+from django.db.models import F, Q
 from django.http import JsonResponse
 from django.shortcuts import get_object_or_404
 from django.shortcuts import redirect
@@ -31,30 +31,54 @@ def example(profile='standard'):
     return {'profile': profile, 'engine': '', 'steps': [], 'edges': [], 'layout': {'nodes': {}, 'viewport': {'x': 0, 'y': 0, 'zoom': 1}}}
 
 
+def workflows_for(user):
+    return Workflow.objects.filter(Q(owner=user) | Q(owner__isnull=True), archived=False).select_related('engine', 'owner')
+
+
+def may_edit_workflow(user, workflow):
+    return workflow.owner_id == user.pk or workflow.owner_id is None and user.is_superuser
+
+
 @login_required(login_url='/login/')
 @require_http_methods(['GET', 'POST'])
 def editor(request, identifier=None, create=False):
     from OpenBench.views import render
     enabled(request.user)
-    row = get_object_or_404(Workflow, pk=identifier, owner=request.user) if identifier else None
+    row = get_object_or_404(workflows_for(request.user), pk=identifier) if identifier else None
     if request.method == 'POST':
         try:
             data = body(request)
+            if row and not may_edit_workflow(request.user, row):
+                raise PermissionDenied
+            if row and data.get('action') == 'archive':
+                if type(data.get('version')) is not int or not Workflow.objects.filter(pk=row.pk, version=data['version'], archived=False).update(archived=True, version=F('version') + 1, updated=timezone.now()):
+                    return JsonResponse({'error': 'This workflow changed. Reload before removing it.'}, status=409)
+                return JsonResponse({'url': '/workflows/'})
             definition = validate_definition(data.get('definition'), draft=True)
             name = data.get('name', '').strip()
             if not name or len(name) > 128:
                 raise ValidationError('Enter a workflow name of at most 128 characters.')
+            scope = data.get('scope', row.scope if row else 'personal')
+            if scope not in ('personal', 'engine', 'global'):
+                raise ValidationError('Choose a workflow scope.')
+            if scope != 'personal' and not request.user.is_superuser:
+                raise PermissionDenied
+            owner = request.user if scope == 'personal' else None
+            engine = get_object_or_404(EngineConfig, pk=data.get('scope_engine'), enabled=True) if scope == 'engine' else None
             if row:
-                if type(data.get('version')) is not int or not Workflow.objects.filter(pk=row.pk, version=data['version']).update(name=name, definition=definition, version=F('version') + 1, updated=timezone.now()):
+                if type(data.get('version')) is not int or not Workflow.objects.filter(pk=row.pk, version=data['version'], archived=False).update(name=name, definition=definition, owner=owner, engine=engine, version=F('version') + 1, updated=timezone.now()):
                     return JsonResponse({'error': 'This workflow changed. Reload before saving.'}, status=409)
                 row.refresh_from_db()
             else:
-                row = Workflow.objects.create(owner=request.user, name=name, definition=definition)
+                row = Workflow.objects.create(owner=owner, engine=engine, name=name, definition=definition)
             return JsonResponse({'id': str(row.pk), 'version': row.version, 'url': '/workflows/%s/' % row.pk})
         except (ValidationError, ValueError, TypeError, AttributeError) as error:
             return JsonResponse({'error': error_text(error)}, status=400)
     if not row and not create:
-        return render(request, 'workflows.html', {'page_title': 'Workflows', 'workflows': Workflow.objects.filter(owner=request.user, archived=False), 'runs': WorkflowRun.objects.filter(owner=request.user).select_related('workflow')[:50]})
+        rows = list(workflows_for(request.user))
+        for workflow in rows:
+            workflow.editable = may_edit_workflow(request.user, workflow)
+        return render(request, 'workflows.html', {'page_title': 'Workflows', 'workflows': rows, 'runs': WorkflowRun.objects.filter(owner=request.user).select_related('workflow')[:50]})
     from OpenBench.schedule_builder import builder_state, schedule_dataset_stages
     schedules = []
     for schedule in schedules_for(request.user):
@@ -74,6 +98,7 @@ def editor(request, identifier=None, create=False):
     default_profile = next((profile['id'] for profile in profile_rows if profile['id'] == 'standard'), profile_rows[0]['id'])
     return render(request, 'workflow_editor.html', {'page_title': row.name if row else 'New workflow', 'workflow_data': {
         'id': str(row.pk) if row else '', 'version': row.version if row else 0, 'name': row.name if row else '', 'definition': row.definition if row else example(default_profile),
+        'scope': row.scope if row else 'personal', 'scope_engine': str(row.engine_id) if row and row.engine_id else '', 'editable': not row or may_edit_workflow(request.user, row), 'may_share': request.user.is_superuser,
         'profiles': [profile_data(profile) for profile in profile_rows], 'engines': [{'id': str(engine.pk), 'name': engine.name} for engine in engine_rows], 'schedules': schedules, 'workers': workers,
         'books': [{'id': book.name, 'name': book.name, 'variants': [variant.name for variant in book.variants.all()]} for book in OpeningBook.objects.filter(enabled=True).prefetch_related('variants')],
         'networks': list(Network.objects.values('sha256', 'name', 'engine')),
@@ -94,7 +119,7 @@ def launch(request, identifier):
     if request.method == 'GET':
         from OpenBench.models import Network, TrainingDataset
         from OpenBench.workflow_io import node_inputs
-        workflow = get_object_or_404(Workflow, pk=identifier, owner=request.user, archived=False)
+        workflow = get_object_or_404(workflows_for(request.user), pk=identifier)
         inputs = [*workflow.definition.get('run_inputs', []), *node_inputs(workflow.definition)]
         types = {item['type'] for item in inputs}
         options = {}
@@ -109,7 +134,7 @@ def launch(request, identifier):
         return JsonResponse({'name': workflow.name, 'version': workflow.version, 'inputs': inputs, 'options': options})
     try:
         with transaction.atomic():
-            workflow = get_object_or_404(Workflow.objects.select_for_update(), pk=identifier, owner=request.user)
+            workflow = get_object_or_404(workflows_for(request.user).select_for_update(of=('self',)), pk=identifier)
             data = body(request)
             if data.get('version') != workflow.version:
                 return JsonResponse({'error': 'Save and reload the current workflow version before running.'}, status=409)

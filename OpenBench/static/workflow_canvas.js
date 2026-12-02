@@ -30,12 +30,13 @@
     };
     const outcomeNames = {completed: 'Done', pass: 'Pass', fail: 'Fail', inconclusive: 'Inconclusive', error: 'Error', cancelled: 'Cancelled'};
     let definition = structuredClone(data.definition), identifier = data.id, version = data.version;
+    let scope = data.scope || 'personal', scopeEngine = data.scope_engine || '', editable = data.editable;
     let selection = null, gesture = null, armed = null, insertion = null, saving = false, space = false;
     let past = [], future = [], saved = '', wheelTimer;
     const nodeElements = new Map();
     const make = (tag, text, className) => { const item = document.createElement(tag); if (text !== undefined) item.textContent = text; if (className) item.className = className; return item; };
     const icon = value => { const item = make('i', undefined, 'fa-solid fa-' + value); item.setAttribute('aria-hidden', 'true'); return item; };
-    const snapshot = () => JSON.stringify({definition, name: name.value});
+    const snapshot = () => JSON.stringify({definition, name: name.value, scope, scopeEngine});
     const remember = () => { const value = snapshot(); if (past[past.length - 1] !== value) past.push(value); if (past.length > 60) past.shift(); future = []; };
     const changed = () => {
         byId('undo').disabled = !past.length; byId('redo').disabled = !future.length;
@@ -277,6 +278,10 @@
         body.replaceChildren();
         if (selection === 'settings') {
             byId('inspector-title').textContent = 'Workflow defaults';
+            if (data.may_share) {
+                field(body, 'Visibility', scope, value => { scope = value; renderInspector(); }, [{id: 'personal', name: 'Personal'}, {id: 'engine', name: 'Engine'}, {id: 'global', name: 'Global'}]);
+                if (scope === 'engine') field(body, 'Visibility engine', scopeEngine, value => { scopeEngine = value; }, choices(data.engines, 'Choose engine'));
+            } else body.append(make('p', scope === 'personal' ? 'Personal workflow' : 'Shared workflow · save a personal copy to edit', 'wf-inline-note'));
             field(body, 'Engine', definition.engine, value => { definition.engine = value; }, choices(data.engines, 'Choose when needed'));
             field(body, 'Training profile', definition.profile, value => { definition.profile = value; for (const step of definition.steps) if (step.kind === 'train' && !step.config.profile && !('files' in step.config) && !step.config.schedule && step.config.schedule_mode !== 'saved') step.config.spec = structuredClone(data.schedule_defaults[value]); }, data.profiles);
             return;
@@ -562,7 +567,7 @@
         const current = snapshot(); let value;
         do { value = source.pop(); } while (value === current && source.length);
         if (value === current) { changed(); return; }
-        destination.push(current); value = JSON.parse(value); definition = value.definition; name.value = value.name; normalize(); resetInteraction(); renderNodes(); select(null);
+        destination.push(current); value = JSON.parse(value); definition = value.definition; name.value = value.name; scope = value.scope; scopeEngine = value.scopeEngine; normalize(); resetInteraction(); renderNodes(); select(null);
     }
     canvas.addEventListener('pointerdown', event => {
         if (gesture) return;
@@ -642,11 +647,20 @@
     async function save(run, runInputs = {}) {
         if (saving) return;
         if (!form.reportValidity()) return;
+        if (run && !editable) {
+            if (snapshot() !== saved) { feedback.textContent = 'Save a personal copy before running your changes.'; feedback.dataset.error = 'true'; return; }
+            saving = true; byId('start').disabled = true;
+            try { const result = await request(`/workflows/${identifier}/run/`, {version, request_id: requestId, inputs: runInputs}); location.assign(result.url); }
+            catch (error) { feedback.textContent = error.message; feedback.dataset.error = 'true'; }
+            finally { saving = false; byId('start').disabled = !definition.steps.length; }
+            return;
+        }
+        const copying = !editable;
         name.value = name.value.trim() || 'Untitled workflow'; const submitted = snapshot(); saving = true; feedback.textContent = 'Saving…';
         byId('save').disabled = true; byId('start').disabled = true;
         try {
-            const result = await request(identifier ? `/workflows/${identifier}/` : '/workflows/new/', {name: name.value, version, definition: structuredClone(definition)});
-            identifier = result.id; version = result.version; saved = submitted; history.replaceState(null, '', result.url); feedback.textContent = snapshot() === saved ? 'Saved' : 'Unsaved'; feedback.dataset.error = 'false';
+            const result = await request(identifier && !copying ? `/workflows/${identifier}/` : '/workflows/new/', {name: name.value, version: copying ? 0 : version, scope: copying ? 'personal' : scope, scope_engine: copying ? '' : scopeEngine, definition: structuredClone(definition)});
+            identifier = result.id; version = result.version; editable = true; if (copying) { scope = 'personal'; scopeEngine = ''; } byId('save').textContent = 'Save'; saved = copying ? snapshot() : submitted; history.replaceState(null, '', result.url); feedback.textContent = snapshot() === saved ? 'Saved' : 'Unsaved'; feedback.dataset.error = 'false';
             if (run && snapshot() !== saved) throw Error('The workflow changed while saving. Save it again before running.');
             if (run) { const result = await request(`/workflows/${identifier}/run/`, {version, request_id: requestId, inputs: runInputs}); location.assign(result.url); }
         } catch (error) { feedback.textContent = error.message; feedback.dataset.error = 'true'; }
@@ -665,5 +679,6 @@
     form.addEventListener('submit', event => { event.preventDefault(); save(false); });
     window.addEventListener('beforeunload', event => { if (snapshot() !== saved || saving) { event.preventDefault(); event.returnValue = ''; } });
     new ResizeObserver(() => { updateCamera(); drawWires(); }).observe(canvas);
+    if (!editable) byId('save').textContent = 'Save copy';
     renderNodes(); if (definition.steps.length && !hadLayout) { fit(); saved = snapshot(); }
 })();

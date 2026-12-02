@@ -13,6 +13,14 @@
         if (!response.ok || data.error || response.redirected) throw new Error(data.error || 'Could not start this workflow. Check your connection and sign-in.');
         return data;
     };
+    for (const button of document.querySelectorAll('[data-workflow-remove]')) button.addEventListener('click', async () => {
+        if (!confirm(`Remove "${button.dataset.workflowName}" from the workflow list? Existing runs will remain available.`)) return;
+        button.disabled = true;
+        try {
+            await request(`/workflows/${button.dataset.workflowRemove}/`, {action: 'archive', version: Number(button.dataset.workflowVersion)});
+            location.reload();
+        } catch (cause) { alert(cause.message); button.disabled = false; }
+    });
     for (const button of document.querySelectorAll('[data-workflow-run]')) button.addEventListener('click', async () => {
         button.disabled = true;
         error.textContent = ''; workflow = null; fields.replaceChildren();

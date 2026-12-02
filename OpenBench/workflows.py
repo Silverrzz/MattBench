@@ -151,8 +151,8 @@ def workload_snapshot(test):
 
 @transaction.atomic
 def start(workflow, user, identifier=None, run_inputs=None):
-    if workflow.owner_id != user.pk:
-        raise ValidationError('Only the owner can run this workflow.')
+    if workflow.archived or workflow.owner_id not in (None, user.pk):
+        raise ValidationError('This workflow is unavailable.')
     definition = validate_definition(workflow.definition)
     from OpenBench.workflow_io import bind, bind_connections, node_inputs
     input_definitions = [*definition['run_inputs'], *node_inputs(definition)]

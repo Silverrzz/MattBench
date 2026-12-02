@@ -6,7 +6,7 @@
 <div class="tests-page workflow-index">
     <section class="tests-section" aria-labelledby="workflow-library-heading" data-filter-scope>
         <div class="workflow-section-heading">
-            <h2 id="workflow-library-heading">Your workflows <span class="section-count">{{ workflows|length }}</span></h2>
+            <h2 id="workflow-library-heading">Workflows <span class="section-count">{{ workflows|length }}</span></h2>
             {% if workflows %}<div class="workspace-toolbar"><input type="search" data-search placeholder="Find a workflow" aria-label="Find a workflow"></div>{% endif %}
         </div>
         {% if workflows %}
@@ -15,8 +15,8 @@
             <article class="workflow-tile" data-search-row="{{ row.name }}">
                 <div class="workflow-tile-heading"><span class="workflow-library-icon"><i class="fa-solid fa-diagram-project" aria-hidden="true"></i></span><span class="workspace-tag">v{{ row.version }}</span></div>
                 <h3><a href="/workflows/{{ row.pk }}/">{{ row.name }}</a></h3>
-                <div class="workflow-tile-meta"><span>{{ row.definition.steps|length }} step{{ row.definition.steps|length|pluralize }}</span><span>Edited <time datetime="{{ row.updated|date:'c' }}" title="{{ row.updated|date:'j M Y, H:i' }}">{{ row.updated|date:'j M' }}</time></span></div>
-                <div class="workflow-tile-actions"><a href="/workflows/{{ row.pk }}/">Open editor <i class="fa-solid fa-arrow-right" aria-hidden="true"></i></a><button type="button" data-workflow-run="{{ row.pk }}"><i class="fa-solid fa-play" aria-hidden="true"></i> Run</button></div>
+                <div class="workflow-tile-meta"><span>{{ row.scope|title }}{% if row.engine %} · {{ row.engine.name }}{% endif %} · {{ row.definition.steps|length }} step{{ row.definition.steps|length|pluralize }}</span><span>Edited <time datetime="{{ row.updated|date:'c' }}" title="{{ row.updated|date:'j M Y, H:i' }}">{{ row.updated|date:'j M' }}</time></span></div>
+                <div class="workflow-tile-actions"><a href="/workflows/{{ row.pk }}/">Open editor <i class="fa-solid fa-arrow-right" aria-hidden="true"></i></a><span>{% if row.editable %}<button type="button" class="workflow-remove" data-workflow-remove="{{ row.pk }}" data-workflow-version="{{ row.version }}" data-workflow-name="{{ row.name }}" aria-label="Remove {{ row.name }}" title="Remove workflow"><i class="fa-solid fa-trash" aria-hidden="true"></i></button>{% endif %} <button type="button" data-workflow-run="{{ row.pk }}"><i class="fa-solid fa-play" aria-hidden="true"></i> Run</button></span></div>
             </article>
             {% endfor %}
         </div>
