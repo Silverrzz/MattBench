@@ -524,7 +524,9 @@ class MatchRunner:
 
         # Join options together in format expected by match runner
         options = ' option.'.join([''] + re.findall(r'"[^"]*"|\S+', options))
-        return '-engine dir=Engines/ cmd=./%s proto=uci %s%s name=%s-%s' % (command, control, options, engine, branch)
+        command = shlex.quote('./%s' % command)
+        name = shlex.quote('%s-%s' % (engine, branch))
+        return '-engine dir=Engines/ cmd=%s proto=uci %s%s name=%s' % (command, control, options, name)
 
     @staticmethod
     def pgnout_settings(config, timestamp, runner_idx):
