@@ -654,19 +654,11 @@
     }
     const runDialog = byId('input-dialog'), runForm = byId('input-form'), runFields = byId('input-fields');
     byId('input-close').addEventListener('click', () => runDialog.close());
+    byId('input-cancel').addEventListener('click', () => runDialog.close());
     byId('start').addEventListener('click', () => {
         const runInputs = [...definition.run_inputs, ...definition.steps.filter(step => step.kind === 'workflow_input').map(step => ({id: step.config.identifier, name: step.name, type: step.config.type || 'text', required: step.config.required !== false, default: step.config.default, choices: step.config.choices || []}))];
         if (!runInputs.length) { save(true); return; }
-        runFields.replaceChildren();
-        for (const item of runInputs) {
-            const label = make('label', item.name, 'wf-field');
-            const options = item.type === 'choice' ? (item.choices || []).map(value => ({id: value, name: value})) : item.type === 'engine' ? data.engines : item.type === 'network' ? data.networks.map(row => ({id: row.sha256, name: row.name + ' · ' + row.engine})) : item.type === 'dataset' ? data.datasets : item.type === 'schedule' ? data.schedules : null;
-            const input = make(options ? 'select' : item.type === 'file_patterns' ? 'textarea' : 'input'); input.name = item.id; input.required = item.required !== false;
-            if (options) input.append(...choices(options, 'Choose ' + item.name).map(option => new Option(option.name, String(option.id))));
-            else if (item.type === 'integer' || item.type === 'number') { input.type = 'number'; input.step = item.type === 'integer' ? '1' : 'any'; }
-            else if (item.type !== 'file_patterns') input.type = 'text';
-            input.value = item.default ?? ''; label.append(input); runFields.append(label);
-        }
+        MattBenchWorkflowLaunch.render(runFields, runInputs, {engine: data.engines, network: data.networks.map(row => ({id: row.sha256, name: row.name + ' · ' + row.engine})), dataset: data.datasets, schedule: data.schedules});
         runDialog.showModal();
     });
     runForm.addEventListener('submit', event => { event.preventDefault(); if (!runForm.reportValidity()) return; const values = Object.fromEntries(new FormData(runForm)); runDialog.close(); save(true, values); });

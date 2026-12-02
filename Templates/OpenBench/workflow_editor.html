@@ -1,6 +1,6 @@
 {% extends 'OpenBench/base.html' %}
 {% load static %}
-{% block scripts %}<link rel="stylesheet" href="{% static 'workflows.css' %}?{{ static_version }}"><script src="{% static 'workflow_routing.js' %}?{{ static_version }}" defer></script><script src="{% static 'workflow_canvas.js' %}?{{ static_version }}" defer></script>{% endblock %}
+{% block scripts %}<link rel="stylesheet" href="{% static 'workflows.css' %}?{{ static_version }}"><link rel="stylesheet" href="{% static 'workflow_launch.css' %}?{{ static_version }}"><script src="{% static 'workflow_launch.js' %}?{{ static_version }}" defer></script><script src="{% static 'workflow_routing.js' %}?{{ static_version }}" defer></script><script src="{% static 'workflow_canvas.js' %}?{{ static_version }}" defer></script>{% endblock %}
 {% block page_heading %}{% endblock %}
 {% block content %}
 <form id="workflow-editor" class="wf-editor" autocomplete="off">
@@ -37,11 +37,11 @@
     <div class="wf-config-heading"><strong id="workflow-config-title">Configure workload</strong><button type="button" id="workflow-config-close" class="wf-icon-button" aria-label="Close configuration">×</button></div>
     <iframe id="workflow-config-frame" title="Workload configuration"></iframe>
 </dialog>
-<dialog id="workflow-input-dialog" class="wf-config-dialog" aria-labelledby="workflow-input-title">
+<dialog id="workflow-input-dialog" class="workflow-launch-dialog" aria-labelledby="workflow-input-title">
     <form id="workflow-input-form">
-        <div class="wf-config-heading"><strong id="workflow-input-title">Run workflow</strong><button type="button" id="workflow-input-close" class="wf-icon-button" aria-label="Close run form">×</button></div>
-        <div id="workflow-input-fields" class="wf-inspector-body"></div>
-        <div class="wf-config-heading"><button type="submit" class="wf-button wf-button-primary">Start run</button></div>
+        <div class="workflow-launch-header"><div><h2 id="workflow-input-title">Run workflow</h2><p>Choose the inputs for this run.</p></div><button type="button" id="workflow-input-close" class="workflow-launch-close" aria-label="Close run form">×</button></div>
+        <div id="workflow-input-fields" class="workflow-launch-fields"></div>
+        <div class="workflow-launch-footer"><button type="button" class="workflow-launch-action" id="workflow-input-cancel">Cancel</button><button type="submit" class="workflow-launch-action primary">Start run</button></div>
     </form>
 </dialog>
 {{ workflow_data|json_script:'workflow-data' }}

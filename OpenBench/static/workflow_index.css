@@ -12,6 +12,13 @@
 .workflow-tile:hover .workflow-open-icon { color: var(--accent); }
 .workflow-tile h3 { margin: 0; font-size: 15px; line-height: 1.6; overflow-wrap: anywhere; }
 .workflow-tile-meta { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px 18px; margin-top: auto; color: var(--subtle); font-size: 11px; }
+.workflow-tile h3 a { color: inherit; }
+.workflow-tile-actions { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-top: 15px; border-top: 1px solid var(--line); }
+.workflow-tile-actions a { color: var(--muted); font-size: 11px; }
+.workflow-tile-actions a:hover { color: var(--text); }
+.workflow-tile-actions button { padding: 8px 12px; border: 1px solid #675057; border-radius: 5px; background: #30272b; color: #efc2c5; font: 600 11px system-ui, sans-serif; cursor: pointer; }
+.workflow-tile-actions button:hover { background: #443138; color: #fff; }
+.workflow-tile-actions button i { margin-right: 5px; }
 .workflow-library-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px; min-height: 238px; padding: 32px 24px; border: 1px solid var(--line); border-radius: 5px; background: var(--surface); text-align: center; }
 .workflow-library-empty .workflow-library-icon { margin-bottom: 4px; width: 48px; height: 48px; font-size: 20px; }
 .workflow-library-empty strong { font-size: 14px; font-weight: 500; }

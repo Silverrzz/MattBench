@@ -58,9 +58,10 @@ def editor(request, identifier=None, create=False):
     from OpenBench.schedule_builder import builder_state, schedule_dataset_stages
     schedules = []
     for schedule in schedules_for(request.user):
-        spec = builder_state(schedule)[0]
+        state = builder_state(schedule)
+        spec = state[0]
         schedules.append({'id': str(schedule.pk), 'name': schedule.name, 'profile': (schedule.settings.get('training_profile') or {}).get('id', (spec or {}).get('training_profile', 'standard')),
-                          'engine': str(schedule.engine_id or ''), 'spec': spec, 'stages': schedule_dataset_stages(schedule)})
+                          'engine': str(schedule.engine_id or ''), 'spec': spec, 'stages': schedule_dataset_stages(schedule, state)})
     from OpenBench.models import Network, OpeningBook, TrainingArtifact, TrainingCheckpoint, TrainingDataset, WorkflowArtifact
     engine_rows = list(EngineConfig.objects.filter(enabled=True))
     workers = [{'id': 'cpu:%d' % worker.pk, 'name': worker.info.get('machine_name') or 'CPU worker %d' % worker.pk} for worker in Machine.objects.filter(user=request.user).order_by('-updated')[:500]]
@@ -74,22 +75,38 @@ def editor(request, identifier=None, create=False):
     return render(request, 'workflow_editor.html', {'page_title': row.name if row else 'New workflow', 'workflow_data': {
         'id': str(row.pk) if row else '', 'version': row.version if row else 0, 'name': row.name if row else '', 'definition': row.definition if row else example(default_profile),
         'profiles': [profile_data(profile) for profile in profile_rows], 'engines': [{'id': str(engine.pk), 'name': engine.name} for engine in engine_rows], 'schedules': schedules, 'workers': workers,
-        'books': [{'id': book.name, 'name': book.name, 'variants': list(book.variants.values_list('name', flat=True))} for book in OpeningBook.objects.filter(enabled=True)],
+        'books': [{'id': book.name, 'name': book.name, 'variants': [variant.name for variant in book.variants.all()]} for book in OpeningBook.objects.filter(enabled=True).prefetch_related('variants')],
         'networks': list(Network.objects.values('sha256', 'name', 'engine')),
         'ports': PORTS, 'setting_ports': {kind: fields(kind) for kind in KINDS}, 'schedule_defaults': {profile['id']: default_spec(profile) for profile in profile_rows},
         'datasets': [{'id': str(row.pk), 'name': row.name} for row in TrainingDataset.objects.filter(owner=request.user, archived=False)],
-        'datagens': [{'id': row.pk, 'name': '#%d - %s' % (row.pk, row.info or row.dev_engine)} for row in Test.objects.filter(author=request.user.username, test_mode='DATAGEN', deleted=False).order_by('-pk')[:500]],
-        'tunes': [{'id': row.pk, 'name': '#%d - %s' % (row.pk, row.info or row.dev_engine)} for row in Test.objects.filter(author=request.user.username, test_mode='SPSA', deleted=False).order_by('-pk')[:500]],
-        'checkpoints': [{'id': row.pk, 'name': '%s - SB %d' % (row.run.name, row.superbatch)} for row in TrainingCheckpoint.objects.filter(run__owner=request.user).select_related('run')[:500]],
-        'workflow_artifacts': [{'id': row.pk, 'name': '%s / %s' % (row.task.snapshot['node']['name'], row.name)} for row in WorkflowArtifact.objects.filter(task__owner=request.user).select_related('task').order_by('-pk')[:500]],
-        'artifacts': [{'id': row.pk, 'name': '%s / %s' % (row.run.name, row.name)} for row in TrainingArtifact.objects.filter(run__owner=request.user).select_related('run').order_by('-pk')[:500]],
+        'datagens': [{'id': row['pk'], 'name': '#%d - %s' % (row['pk'], row['info'] or row['dev_engine'])} for row in Test.objects.filter(author=request.user.username, test_mode='DATAGEN', deleted=False).order_by('-pk').values('pk', 'info', 'dev_engine')[:500]],
+        'tunes': [{'id': row['pk'], 'name': '#%d - %s' % (row['pk'], row['info'] or row['dev_engine'])} for row in Test.objects.filter(author=request.user.username, test_mode='SPSA', deleted=False).order_by('-pk').values('pk', 'info', 'dev_engine')[:500]],
+        'checkpoints': [{'id': row['pk'], 'name': '%s - SB %d' % (row['run__name'], row['superbatch'])} for row in TrainingCheckpoint.objects.filter(run__owner=request.user).values('pk', 'run__name', 'superbatch')[:500]],
+        'workflow_artifacts': [{'id': row['pk'], 'name': '%s / %s' % (row['task__snapshot__node__name'], row['name'])} for row in WorkflowArtifact.objects.filter(task__owner=request.user).order_by('-pk').values('pk', 'task__snapshot__node__name', 'name')[:500]],
+        'artifacts': [{'id': row['pk'], 'name': '%s / %s' % (row['run__name'], row['name'])} for row in TrainingArtifact.objects.filter(run__owner=request.user).order_by('-pk').values('pk', 'run__name', 'name')[:500]],
     }})
 
 
 @login_required(login_url='/login/')
-@require_http_methods(['POST'])
+@require_http_methods(['GET', 'POST'])
 def launch(request, identifier):
     enabled(request.user)
+    if request.method == 'GET':
+        from OpenBench.models import Network, TrainingDataset
+        from OpenBench.workflow_io import node_inputs
+        workflow = get_object_or_404(Workflow, pk=identifier, owner=request.user, archived=False)
+        inputs = [*workflow.definition.get('run_inputs', []), *node_inputs(workflow.definition)]
+        types = {item['type'] for item in inputs}
+        options = {}
+        if 'engine' in types:
+            options['engine'] = [{'id': str(row.pk), 'name': row.name} for row in EngineConfig.objects.filter(enabled=True)]
+        if 'network' in types:
+            options['network'] = [{'id': row.sha256, 'name': row.name + ' · ' + row.engine} for row in Network.objects.only('sha256', 'name', 'engine')]
+        if 'dataset' in types:
+            options['dataset'] = [{'id': str(row.pk), 'name': row.name} for row in TrainingDataset.objects.filter(owner=request.user, archived=False)]
+        if 'schedule' in types:
+            options['schedule'] = [{'id': str(row.pk), 'name': row.name} for row in schedules_for(request.user)]
+        return JsonResponse({'name': workflow.name, 'version': workflow.version, 'inputs': inputs, 'options': options})
     try:
         with transaction.atomic():
             workflow = get_object_or_404(Workflow.objects.select_for_update(), pk=identifier, owner=request.user)

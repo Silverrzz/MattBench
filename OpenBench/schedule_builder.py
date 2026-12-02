@@ -498,14 +498,14 @@ def dataset_stages(spec):
     return [{'start': start, 'end': end - 1} for start, end in zip(boundaries, boundaries[1:])]
 
 
-def schedule_dataset_stages(schedule):
+def schedule_dataset_stages(schedule, state=None):
     from OpenBench.training_stage_manifest import MANIFEST as STAGE_MANIFEST, custom_dataset_stages
     if STAGE_MANIFEST in schedule.files:
         try:
             return custom_dataset_stages(schedule.files)
         except ValidationError:
             return []
-    spec, current = builder_state(schedule)
+    spec, current = state if state is not None else builder_state(schedule)
     if not spec or not current:
         return []
     metadata = json.loads(schedule.files[MANIFEST])

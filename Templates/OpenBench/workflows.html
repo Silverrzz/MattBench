@@ -1,6 +1,6 @@
 {% extends 'OpenBench/base.html' %}
 {% load static %}
-{% block scripts %}<link rel="stylesheet" href="{% static 'workspace.css' %}?{{ static_version }}"><link rel="stylesheet" href="{% static 'workflow_index.css' %}?{{ static_version }}"><script src="{% static 'workspace.js' %}?{{ static_version }}" defer></script>{% endblock %}
+{% block scripts %}<link rel="stylesheet" href="{% static 'workspace.css' %}?{{ static_version }}"><link rel="stylesheet" href="{% static 'workflow_index.css' %}?{{ static_version }}"><link rel="stylesheet" href="{% static 'workflow_launch.css' %}?{{ static_version }}"><script src="{% static 'workspace.js' %}?{{ static_version }}" defer></script><script src="{% static 'workflow_launch.js' %}?{{ static_version }}" defer></script><script src="{% static 'workflow_index.js' %}?{{ static_version }}" defer></script>{% endblock %}
 {% block page_actions %}<a class="button button-primary" href="/workflows/new/"><i class="fa-solid fa-plus" aria-hidden="true"></i> New workflow</a>{% endblock %}
 {% block content %}
 <div class="tests-page workflow-index">
@@ -12,11 +12,12 @@
         {% if workflows %}
         <div class="workflow-library">
             {% for row in workflows %}
-            <a class="workflow-tile" href="/workflows/{{ row.pk }}/" data-search-row="{{ row.name }}">
+            <article class="workflow-tile" data-search-row="{{ row.name }}">
                 <div class="workflow-tile-heading"><span class="workflow-library-icon"><i class="fa-solid fa-diagram-project" aria-hidden="true"></i></span><span class="workspace-tag">v{{ row.version }}</span><i class="fa-solid fa-arrow-right workflow-open-icon" aria-hidden="true"></i></div>
-                <h3>{{ row.name }}</h3>
+                <h3><a href="/workflows/{{ row.pk }}/">{{ row.name }}</a></h3>
                 <div class="workflow-tile-meta"><span>{{ row.definition.steps|length }} step{{ row.definition.steps|length|pluralize }}</span><span>Edited <time datetime="{{ row.updated|date:'c' }}" title="{{ row.updated|date:'j M Y, H:i' }}">{{ row.updated|date:'j M' }}</time></span></div>
-            </a>
+                <div class="workflow-tile-actions"><a href="/workflows/{{ row.pk }}/">Open editor <i class="fa-solid fa-arrow-right" aria-hidden="true"></i></a><button type="button" data-workflow-run="{{ row.pk }}"><i class="fa-solid fa-play" aria-hidden="true"></i> Run</button></div>
+            </article>
             {% endfor %}
         </div>
         <div class="workflow-library-empty" data-search-empty hidden><strong>No matching workflows</strong></div>
@@ -50,4 +51,13 @@
         {% endif %}
     </section>
 </div>
+<dialog id="workflow-launch-dialog" class="workflow-launch-dialog" aria-labelledby="workflow-launch-title">
+    <form id="workflow-launch-form">
+        {% csrf_token %}
+        <div class="workflow-launch-header"><div><h2 id="workflow-launch-title">Run workflow</h2><p id="workflow-launch-name"></p></div><button type="button" class="workflow-launch-close" data-launch-close aria-label="Close run form">×</button></div>
+        <div id="workflow-launch-fields" class="workflow-launch-fields"></div>
+        <p id="workflow-launch-error" class="workflow-launch-error" role="alert"></p>
+        <div class="workflow-launch-footer"><button type="button" class="workflow-launch-action" data-launch-close>Cancel</button><button type="submit" class="workflow-launch-action primary">Start run</button></div>
+    </form>
+</dialog>
 {% endblock %}
