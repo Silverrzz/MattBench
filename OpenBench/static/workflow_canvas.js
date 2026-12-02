@@ -277,13 +277,11 @@
         const expanded = [...body.querySelectorAll('details[open]')].map(item => item.querySelector('summary').textContent);
         body.replaceChildren();
         if (selection === 'settings') {
-            byId('inspector-title').textContent = 'Workflow defaults';
+            byId('inspector-title').textContent = 'Workflow settings';
             if (data.may_share) {
                 field(body, 'Visibility', scope, value => { scope = value; renderInspector(); }, [{id: 'personal', name: 'Personal'}, {id: 'engine', name: 'Engine'}, {id: 'global', name: 'Global'}]);
                 if (scope === 'engine') field(body, 'Visibility engine', scopeEngine, value => { scopeEngine = value; }, choices(data.engines, 'Choose engine'));
             } else body.append(make('p', scope === 'personal' ? 'Personal workflow' : 'Shared workflow · save a personal copy to edit', 'wf-inline-note'));
-            field(body, 'Engine', definition.engine, value => { definition.engine = value; }, choices(data.engines, 'Choose when needed'));
-            field(body, 'Training profile', definition.profile, value => { definition.profile = value; for (const step of definition.steps) if (step.kind === 'train' && !step.config.profile && !('files' in step.config) && !step.config.schedule && step.config.schedule_mode !== 'saved') step.config.spec = structuredClone(data.schedule_defaults[value]); }, data.profiles);
             return;
         }
         if (typeof selection === 'object' && selection) {
@@ -314,7 +312,7 @@
             body.append(make('p', step.kind === 'workflow_input' ? 'This value is requested when the workflow starts.' : 'The connected value appears in the run report.', 'wf-inline-note'));
         }
         const profile = data.profiles.find(row => row.id === profileId), engineName = data.engines.find(row => String(row.id) === engine)?.name;
-        if (step.kind === 'train') field(body, 'Engine', config.engine || '', value => { config.engine = value; renderInspector(); }, choices(data.engines, engineName ? 'Default · ' + engineName : 'Choose engine'));
+        if (step.kind === 'train') exposeField(step, field(body, 'Engine', engine || '', value => { config.engine = value; renderInspector(); }, choices(data.engines, 'Choose engine')), 'engine');
         if (['datagen', 'test', 'tune'].includes(step.kind)) {
             const parameters = config.parameters || {};
             const values = {...(engineName ? {dev_engine: engineName} : {}), ...parameters};
@@ -363,8 +361,7 @@
             } else field(body, 'Artifact', config.artifact, value => { config.artifact = Number(value); }, choices(config.provider === 'workflow' ? data.workflow_artifacts : data.artifacts, 'Choose artifact'));
         }
         if (step.kind === 'select') field(body, 'Matching file patterns', (config.patterns || ['*']).join('\n'), value => { config.patterns = value.split('\n').filter(Boolean); }, null, 'textarea');
-        if (['train', 'convert', 'split'].includes(step.kind)) field(body, 'Training profile', config.profile || '', value => { config.profile = value; if (step.kind === 'train') { if (config.schedule_mode === 'saved') delete config.schedule; else if (!('files' in config)) config.spec = structuredClone(data.schedule_defaults[value || definition.profile]); } renderInspector(); }, choices(data.profiles, profile ? 'Default · ' + profile.name : 'Workflow default'));
-        if (step.kind === 'train' && config.profile && config.profile !== definition.profile) body.append(make('p', 'This node uses ' + (profile?.name || config.profile) + ', overriding the workflow default.', 'wf-inline-note'));
+        if (['train', 'convert', 'split'].includes(step.kind)) field(body, 'Training profile', profileId, value => { config.profile = value; if (step.kind === 'train') { if (config.schedule_mode === 'saved') delete config.schedule; else if (!('files' in config)) config.spec = structuredClone(data.schedule_defaults[value]); } renderInspector(); }, data.profiles);
         if (step.kind === 'train' && !profile) { body.append(make('p', 'Choose an available training profile.', 'wf-inline-note')); return; }
         if (step.kind === 'split') {
             field(body, 'Validation fraction', config.validation_fraction ?? .1, value => { config.validation_fraction = value; }, null, 'number');
