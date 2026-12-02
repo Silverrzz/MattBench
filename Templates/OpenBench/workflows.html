@@ -13,7 +13,7 @@
         <div class="workflow-library">
             {% for row in workflows %}
             <article class="workflow-tile" data-search-row="{{ row.name }}">
-                <div class="workflow-tile-heading"><span class="workflow-library-icon"><i class="fa-solid fa-diagram-project" aria-hidden="true"></i></span><span class="workspace-tag">v{{ row.version }}</span><i class="fa-solid fa-arrow-right workflow-open-icon" aria-hidden="true"></i></div>
+                <div class="workflow-tile-heading"><span class="workflow-library-icon"><i class="fa-solid fa-diagram-project" aria-hidden="true"></i></span><span class="workspace-tag">v{{ row.version }}</span></div>
                 <h3><a href="/workflows/{{ row.pk }}/">{{ row.name }}</a></h3>
                 <div class="workflow-tile-meta"><span>{{ row.definition.steps|length }} step{{ row.definition.steps|length|pluralize }}</span><span>Edited <time datetime="{{ row.updated|date:'c' }}" title="{{ row.updated|date:'j M Y, H:i' }}">{{ row.updated|date:'j M' }}</time></span></div>
                 <div class="workflow-tile-actions"><a href="/workflows/{{ row.pk }}/">Open editor <i class="fa-solid fa-arrow-right" aria-hidden="true"></i></a><button type="button" data-workflow-run="{{ row.pk }}"><i class="fa-solid fa-play" aria-hidden="true"></i> Run</button></div>
