@@ -738,7 +738,9 @@ def save_outputs(connection, job, directory, reporter):
         reporter.update(progress=100 * (index + 1) / len(artifacts))
 
 
-def prepare_stage_datasets(connection, job, directory, reporter, pawnocchio, environment, cache_root, dataset_caches):
+def prepare_stage_datasets(connection, job, directory, reporter, pawnocchio, environment, cache_root, dataset_caches, disposable_datasets=None):
+    if disposable_datasets is None:
+        disposable_datasets = []
     dataset = job['dataset']
     resume_superbatch = job['snapshot'].get('resume', {}).get('superbatch', 0)
     stage_data, stage_statistics, prepared_sources = [], [], {}
@@ -787,6 +789,8 @@ def prepare_stage_datasets(connection, job, directory, reporter, pawnocchio, env
                     statistics = source_job.get('dataset_statistics', {})
                 if not prepared:
                     raise RuntimeError('Dataset stage %d, source %d has no prepared files.' % (index + 1, source_index + 1))
+                if not plan['steps'] or source_job.get('dataset_publication', {}).get('revision'):
+                    disposable_datasets.append(source_directory)
                 prepared_sources[key] = (prepared, statistics)
                 if job.get('workload'):
                     dataset_caches.append((cache_key, source_directory, prepared, statistics))
@@ -815,6 +819,7 @@ def execute(connection, job, root, pawnocchio):
     previous_handlers = {}
     interrupted = threading.Event()
     dataset_caches = []
+    disposable_datasets = []
     build_cache_key = None
     build_ready = False
     def interrupt(*args):
@@ -853,7 +858,7 @@ def execute(connection, job, root, pawnocchio):
         except ImportError:
             from dataset_tools import ensure_tools
         pawnocchio = ensure_tools(job, root, directory, environment, reporter, command)
-        stage_data, data = prepare_stage_datasets(connection, job, directory, reporter, pawnocchio, environment, cache_root, dataset_caches)
+        stage_data, data = prepare_stage_datasets(connection, job, directory, reporter, pawnocchio, environment, cache_root, dataset_caches, disposable_datasets)
         reporter.stage('COMPILING')
         repository = directory / 'bullet'
         snapshot = job['snapshot']
@@ -990,6 +995,12 @@ def execute(connection, job, root, pawnocchio):
             if reporter and reporter.state == 'COMPLETED':
                 remove_work_directory(directory, root)
             else:
+                if reporter and reporter.state in ('FAILED', 'CANCELLED') and not job.get('recovery_pending'):
+                    for dataset_directory in disposable_datasets:
+                        try:
+                            remove_work_directory(dataset_directory, directory)
+                        except RuntimeError as error:
+                            print('Could not remove recoverable dataset copy: %s' % error)
                 preserve_work_directory(directory, root)
             remove_work_directory(root / 'transfer-cache', root)
     return interrupted.is_set()
