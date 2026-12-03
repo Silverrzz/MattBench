@@ -911,6 +911,8 @@ def execute(connection, job, root, pawnocchio):
         if build[0] == 'cargo' and '--locked' not in build and '--frozen' not in build:
             build.append('--frozen' if job['worker_info'].get('execution_image') else '--locked')
         environment.update(snapshot.get('environment', {}))
+        if snapshot['settings']['backend'] == 'cuda' and not job['worker_info'].get('execution_image'):
+            environment = cuda_build_environment(environment)
         if environment.get('MATTBENCH_RUSTUP_TOOLCHAIN'):
             environment['RUSTUP_TOOLCHAIN'] = environment['MATTBENCH_RUSTUP_TOOLCHAIN']
             environment['PATH'] = str(Path(environment['MATTBENCH_RUSTUP_EXECUTABLE']).parent) + os.pathsep + environment.get('PATH', '')

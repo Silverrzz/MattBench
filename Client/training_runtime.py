@@ -77,8 +77,19 @@ def cuda_build_environment(environment):
             roots.extend([Path('/usr/local/cuda'), Path('/opt/cuda')])
     for root in roots:
         if root.is_dir() and (root / 'include' / 'cuda.h').is_file() and any((root / path).is_dir() for path in ('lib64', 'lib/x64', 'lib')):
-            configured['CUDA_PATH'] = str(root.resolve())
+            root = root.resolve()
+            configured['CUDA_PATH'] = str(root)
             configured.setdefault('CUDA_HOME', configured['CUDA_PATH'])
+            if os.name == 'nt':
+                paths = [root / 'bin', root / 'bin' / 'x64']
+                variable = 'PATH'
+            else:
+                paths = [root / 'lib64', root / 'lib', root / 'targets' / 'x86_64-linux' / 'lib', root / 'targets' / 'aarch64-linux' / 'lib']
+                variable = 'LD_LIBRARY_PATH'
+            existing = configured.get(variable, '').split(os.pathsep)
+            additions = [str(path) for path in paths if path.is_dir() and str(path) not in existing]
+            if additions:
+                configured[variable] = os.pathsep.join(additions + [configured[variable]] if configured.get(variable) else additions)
             return configured
     raise RuntimeError('CUDA toolkit was not found. Set CUDA_PATH to the toolkit directory containing include/cuda.h and its libraries, or install the CUDA development toolkit before restarting the worker.')
 
