@@ -348,18 +348,20 @@ def prepare(connection, job, plan, paths, directory, environment, reporter, comm
             selected, count = order(selected, directory / 'ordered-wf', config, reporter, 'shuffle' in steps)
             statistics['ordering_algorithm'] = 'mattbench-wakformat-interleave-v1'
         statistics.update(games=count, source_bytes=job['dataset']['size'], shuffle_seed=config.get('shuffle_seed', 42), format='wf', data_tool=config['training_profile']['data_tool'])
-    reports = []
-    total_bytes = sum(path.stat().st_size for path in selected)
-    analysed = 0
-    for index, path in enumerate(selected):
-        reporter.check()
-        reporter.update(preparation_step='Analysing Wakformat', progress=100 * analysed / total_bytes if total_bytes else 0,
-                        progress_known=int(total_bytes > 0), current_file='File %d of %d · %s' % (index + 1, len(selected), path.name))
-        work = directory / ('analysis-wf-%d' % index)
-        work.mkdir()
-        reports.append(command([str(tool), 'analyse', str(path), '--approximate'], work, environment, reporter))
-        analysed += path.stat().st_size
-    statistics.update(analysis='\n'.join(reports)[-48000:], converted_bytes=sum(path.stat().st_size for path in selected), converted_files=len(selected))
+    if 'analyse' in steps:
+        reports = []
+        total_bytes = sum(path.stat().st_size for path in selected)
+        analysed = 0
+        for index, path in enumerate(selected):
+            reporter.check()
+            reporter.update(preparation_step='Analysing Wakformat', progress=100 * analysed / total_bytes if total_bytes else 0,
+                            progress_known=int(total_bytes > 0), current_file='File %d of %d · %s' % (index + 1, len(selected), path.name))
+            work = directory / ('analysis-wf-%d' % index)
+            work.mkdir()
+            reports.append(command([str(tool), 'analyse', str(path), '--approximate'], work, environment, reporter))
+            analysed += path.stat().st_size
+        statistics['analysis'] = '\n'.join(reports)[-48000:]
+    statistics.update(converted_bytes=sum(path.stat().st_size for path in selected), converted_files=len(selected))
     job['dataset_statistics'] = statistics
     if plan['mode'] != 'prepare':
         return selected
