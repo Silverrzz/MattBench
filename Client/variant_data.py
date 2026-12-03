@@ -1,13 +1,18 @@
 import bz2
 import gzip
 import json
+import multiprocessing
 import os
 import random
+import re
 import shutil
 import subprocess
 import tarfile
+import time
+from concurrent.futures import ProcessPoolExecutor
 from contextlib import ExitStack
 from pathlib import Path
+from queue import Empty
 
 try:
     from .training_data import publish_prepared
@@ -18,28 +23,88 @@ except ImportError:
 HEADER = b'WAKF\x01\x00\x00\x00'
 
 
+class MergeReporter:
+    def __init__(self, stop):
+        self.stop = stop
+        self.calls = 0
+
+    def check(self):
+        self.calls += 1
+        if self.calls % 2048 == 0 and self.stop.is_set():
+            raise RuntimeError('Wakformat preparation stopped.')
+
+
+def merge_group(task):
+    group_index, inputs, destination, seed, randomise, stop, updates = task
+    rng = random.Random(seed)
+    reporter = MergeReporter(stop)
+    remaining = [count for _, count in inputs]
+    iterators = [iter(games(Path(path), reporter)) for path, _ in inputs]
+    total = sum(remaining)
+    try:
+        with Path(destination).open('wb') as output:
+            output.write(HEADER)
+            for left in range(total, 0, -1):
+                ticket = rng.randrange(left) if randomise else 0
+                index = 0
+                while ticket >= remaining[index]:
+                    ticket -= remaining[index]
+                    index += 1
+                output.write(next(iterators[index]))
+                remaining[index] -= 1
+                done = total - left + 1
+                if done % 8192 == 0:
+                    if stop.is_set():
+                        raise RuntimeError('Wakformat preparation stopped.')
+                    updates.put((group_index, done))
+        updates.put((group_index, total))
+    finally:
+        for iterator in iterators:
+            iterator.close()
+    return destination, total
+
+
 def games(path, reporter):
     with path.open('rb') as source:
         if source.read(8) != HEADER:
             raise RuntimeError('Unsupported Wakformat header: ' + path.name)
+        buffer = bytearray()
+        start = 0
+        end = False
         while True:
             reporter.check()
-            header = source.read(32)
-            if not header:
+            while len(buffer) - start < 32 and not end:
+                if start:
+                    del buffer[:start]
+                    start = 0
+                block = source.read(1024 * 1024)
+                end = not block
+                buffer.extend(block)
+            if len(buffer) - start < 32:
+                if len(buffer) != start:
+                    raise RuntimeError('Truncated Wakformat game header.')
                 return
-            if len(header) != 32:
-                raise RuntimeError('Truncated Wakformat game header.')
-            result = bytearray(header)
+            records = start + 32
+            cursor = records
             while True:
-                record = source.read(5)
-                if len(record) != 5:
-                    raise RuntimeError('Truncated Wakformat move record.')
-                result.extend(record)
-                if record == b'\0' * 5:
+                marker = buffer.find(b'\0' * 5, cursor)
+                while marker >= 0 and (marker - records) % 5:
+                    marker = buffer.find(b'\0' * 5, marker + 1)
+                if marker >= 0:
+                    if marker - start > 4 * 1024 ** 2:
+                        raise RuntimeError('Wakformat game exceeds 4 MiB.')
+                    finish = marker + 5
+                    yield bytes(buffer[start:finish])
+                    start = finish
                     break
-                if len(result) > 4 * 1024 ** 2:
+                if len(buffer) - start > 4 * 1024 ** 2 + 5:
                     raise RuntimeError('Wakformat game exceeds 4 MiB.')
-            yield bytes(result)
+                if end:
+                    raise RuntimeError('Truncated Wakformat move record.')
+                cursor = max(records, len(buffer) - 4)
+                block = source.read(1024 * 1024)
+                end = not block
+                buffer.extend(block)
 
 
 def build_tool(directory, environment, reporter, command):
@@ -145,6 +210,15 @@ def order(paths, directory, config, reporter, shuffle):
     rng = random.Random(config.get('shuffle_seed', 42))
     budget = config.get('shuffle_memory_mb', 256) * 1024 ** 2
     runs, buffer, size, count = [], [], 0, 0
+    last_report = 0.0
+    def progress(phase, done, total, detail, force=False):
+        nonlocal last_report
+        now = time.monotonic()
+        if force or now - last_report >= 2:
+            reporter.update(preparation_step=phase, current_file=detail,
+                            progress=100 * min(done, total) / total if total else 0,
+                            progress_known=int(total > 0))
+            last_report = now
     def flush():
         nonlocal buffer, size
         if not buffer:
@@ -157,48 +231,75 @@ def order(paths, directory, config, reporter, shuffle):
             out.writelines(buffer)
         runs.append((path, len(buffer)))
         buffer, size = [], 0
+    total_bytes = sum(path.stat().st_size for path in paths)
+    scanned = 0
+    progress('Shuffling Wakformat games' if shuffle else 'Reading Wakformat games', 0, total_bytes, 'Starting', True)
     for path in paths:
+        scanned += len(HEADER)
         for game in games(path, reporter):
             buffer.append(game)
             size += len(game)
             count += 1
+            scanned += len(game)
+            if count % 2048 == 0:
+                progress('Shuffling Wakformat games' if shuffle else 'Reading Wakformat games', scanned, total_bytes,
+                         '%s games · %.2f / %.2f GiB' % (format(count, ','), scanned / 1024 ** 3, total_bytes / 1024 ** 3))
             if size >= budget:
                 flush()
     flush()
     if not count:
         raise RuntimeError('No Wakformat games remain.')
+    progress('Shuffling Wakformat games' if shuffle else 'Reading Wakformat games', scanned, total_bytes,
+             '%s games scanned' % format(count, ','), True)
     generation = 0
-    fan_in = config.get('interleave_fan_in', 32)
+    fan_in = min(16, config.get('interleave_fan_in', 32))
     while len(runs) > 1:
-        merged = []
-        for group in range(0, len(runs), fan_in):
-            selected = runs[group:group + fan_in]
-            iterators = [iter(games(path, reporter)) for path, _ in selected]
-            remaining = [number for _, number in selected]
-            path = directory / ('merge-%d-%d.wf' % (generation, group))
-            with path.open('wb') as out:
-                out.write(HEADER)
-                total = sum(remaining)
-                for _ in range(total):
-                    ticket = rng.randrange(sum(remaining)) if shuffle or config.get('interleave', True) else 0
-                    index = 0
-                    while ticket >= remaining[index]:
-                        ticket -= remaining[index]
-                        index += 1
-                    out.write(next(iterators[index]))
-                    remaining[index] -= 1
-            for iterator in iterators:
-                iterator.close()
-            merged.append((path, total))
-            for old, _ in selected:
+        groups = [runs[index:index + fan_in] for index in range(0, len(runs), fan_in)]
+        pass_total = sum(number for _, number in runs)
+        phase = 'Interleaving Wakformat · pass %d' % (generation + 1)
+        workers = min(4, len(groups), max(1, int(reporter.job['worker_info']['threads'])))
+        completed = [0] * len(groups)
+        progress(phase, 0, pass_total, '%d merge workers' % workers, True)
+        context = multiprocessing.get_context('spawn')
+        with context.Manager() as manager:
+            stop = manager.Event()
+            updates = manager.Queue()
+            tasks = [(index, [(str(path), number) for path, number in group],
+                      str(directory / ('merge-%d-%d.wf' % (generation, index))),
+                      rng.getrandbits(64), shuffle or config.get('interleave', True), stop, updates)
+                     for index, group in enumerate(groups)]
+            with ProcessPoolExecutor(max_workers=workers, mp_context=context) as executor:
+                futures = [executor.submit(merge_group, task) for task in tasks]
+                try:
+                    while not all(future.done() for future in futures):
+                        reporter.check()
+                        for future in futures:
+                            if future.done():
+                                future.result()
+                        try:
+                            index, done = updates.get(timeout=0.5)
+                            completed[index] = max(completed[index], done)
+                        except Empty:
+                            pass
+                        done = sum(completed)
+                        progress(phase, done, pass_total, '%d workers · %s / %s games' % (workers, format(done, ','), format(pass_total, ',')))
+                    merged = [(Path(path), number) for path, number in (future.result() for future in futures)]
+                except BaseException:
+                    stop.set()
+                    for future in futures:
+                        future.cancel()
+                    raise
+        for group in groups:
+            for old, _ in group:
                 if old.resolve().is_relative_to(directory.resolve()):
                     old.unlink()
         runs, generation = merged, generation + 1
     outputs = []
+    progress('Writing Wakformat shards', 0, count, 'Starting', True)
     limit = config.get('dataset_shard_mb', 512) * 1024 ** 2
     stream, size = None, 0
     try:
-        for game in games(runs[0][0], reporter):
+        for written, game in enumerate(games(runs[0][0], reporter), 1):
             if stream is None or size >= limit:
                 if stream:
                     stream.close()
@@ -209,10 +310,13 @@ def order(paths, directory, config, reporter, shuffle):
                 size = 8
             stream.write(game)
             size += len(game)
+            if written % 2048 == 0:
+                progress('Writing Wakformat shards', written, count, '%s / %s games · %d files' % (format(written, ','), format(count, ','), len(outputs)))
     finally:
         if stream:
             stream.close()
     runs[0][0].unlink()
+    progress('Writing Wakformat shards', count, count, '%d files written' % len(outputs), True)
     return outputs, count
 
 
@@ -224,14 +328,37 @@ def prepare(connection, job, plan, paths, directory, environment, reporter, comm
     statistics = dict(plan.get('statistics', {}))
     if any(step in steps for step in ('shuffle', 'interleave', 'convert', 'extract')):
         reporter.update(progress_known=0, preparation_step='Preparing Wakformat game order')
-        selected, count = order(selected, directory / 'ordered-wf', config, reporter, 'shuffle' in steps)
+        help_text = command([str(tool), 'interleave', '--help'], directory, environment, reporter)
+        if any(step in steps for step in ('shuffle', 'interleave')) and all(option in help_text for option in ('--seed', '--threads', '--buffer-mb', '--progress', '--shuffle')):
+            target = directory / 'ordered-wf' / '00000.wf'
+            target.parent.mkdir()
+            threads = max(1, int(job['worker_info']['threads']))
+            args = [str(tool), 'interleave', *map(str, selected), '-o', str(target),
+                    '--seed', str(config.get('shuffle_seed', 42)), '--threads', str(threads),
+                    '--buffer-mb', str(config.get('shuffle_memory_mb', 256)), '--progress']
+            if 'shuffle' in steps:
+                args.append('--shuffle')
+            result = command(args, directory, environment, reporter, cpu_threads=threads)
+            match = re.search(r'interleaved (\d+) games', result)
+            if not match or target.stat().st_size != sum(path.stat().st_size - len(HEADER) for path in selected) + len(HEADER):
+                raise RuntimeError('Wakformat interleaving did not preserve the dataset.')
+            selected, count = [target], int(match.group(1))
+            statistics['ordering_algorithm'] = 'wakformat-native-interleave-v1'
+        else:
+            selected, count = order(selected, directory / 'ordered-wf', config, reporter, 'shuffle' in steps)
+            statistics['ordering_algorithm'] = 'mattbench-wakformat-interleave-v1'
         statistics.update(games=count, source_bytes=job['dataset']['size'], shuffle_seed=config.get('shuffle_seed', 42), format='wf', data_tool=config['training_profile']['data_tool'])
     reports = []
+    total_bytes = sum(path.stat().st_size for path in selected)
+    analysed = 0
     for index, path in enumerate(selected):
         reporter.check()
+        reporter.update(preparation_step='Analysing Wakformat', progress=100 * analysed / total_bytes if total_bytes else 0,
+                        progress_known=int(total_bytes > 0), current_file='File %d of %d · %s' % (index + 1, len(selected), path.name))
         work = directory / ('analysis-wf-%d' % index)
         work.mkdir()
         reports.append(command([str(tool), 'analyse', str(path), '--approximate'], work, environment, reporter))
+        analysed += path.stat().st_size
     statistics.update(analysis='\n'.join(reports)[-48000:], converted_bytes=sum(path.stat().st_size for path in selected), converted_files=len(selected))
     job['dataset_statistics'] = statistics
     if plan['mode'] != 'prepare':

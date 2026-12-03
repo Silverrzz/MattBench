@@ -15,7 +15,7 @@ DATA_TOOLS = {
                    'repo': 'https://github.com/JonathanHallstrom/pawnocchio', 'commit': '85df99c903ee6b90dd593a71009354699a81bcc5',
                    'combiner_defaults': {'repo': 'https://github.com/JonathanHallstrom/viriformat_combiner', 'commit': '045a3e399ca971e8153847e5f3f7e55e3e5a8103'}, 'capabilities': []},
     'wakformat': {'label': 'Wakformat', 'formats': ['wf'], 'combiner': False,
-                 'repo': 'https://github.com/Silverrzz/wakformat', 'commit': '50f99df368b3753b74b2dfbd9d38822d8cd5118f', 'capabilities': ['wakformat-v1']},
+                 'repo': 'https://github.com/Silverrzz/wakformat', 'commit': '9ba96405b80aa8dc52876f1498731baf5ee5bcb4', 'capabilities': ['wakformat-v1']},
 }
 ADAPTERS = {
     'standard': {'label': 'Bullet / Viriformat', 'format': 'vf', 'generate': None,

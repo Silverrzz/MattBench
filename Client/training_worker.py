@@ -163,6 +163,17 @@ class Reporter:
     def write(self, text):
         text = re.sub(r'\x1b\[[0-9;]*[a-zA-Z]', '', text)
         text = re.sub(r'\b(?:hf_|xet_)[A-Za-z0-9_-]{10,}', '[redacted]', text)
+        if text.startswith('MATTBENCH_PREP '):
+            try:
+                record = json.loads(text.removeprefix('MATTBENCH_PREP '))
+                phase, done, total = record['phase'], record['done'], record['total']
+                if phase in ('Shuffling Wakformat games', 'Scanning Wakformat games', 'Interleaving Wakformat games') and type(done) is int and type(total) is int and 0 <= done <= total and total > 0:
+                    detail = '%.2f / %.2f GiB' % (done / 1024 ** 3, total / 1024 ** 3)
+                    if type(record.get('games')) is int and record['games'] >= 0:
+                        detail += ' · %s games' % format(record['games'], ',')
+                    self.update(preparation_step=phase, current_file=detail, progress_known=1, progress=100 * done / total)
+            except (ValueError, KeyError, TypeError):
+                pass
         with self.lock:
             self.log_file.write(text)
             self.log_file.flush()

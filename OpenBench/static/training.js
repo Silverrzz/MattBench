@@ -676,6 +676,7 @@
         const unknown = Boolean(phase) && (data.metrics.progress_known === 0 ||
             detail.dataset.runState === 'CONVERTING' && data.metrics.progress_known == null);
         const lines = [`Progress: ${unknown ? 'In progress' : progress.toFixed(1) + '%'}${stage}`];
+        if (detail.dataset.runState === 'CONVERTING' && data.metrics.current_file) lines.push(data.metrics.current_file);
         if (hasPhaseProgress) lines.push(`Overall training: ${overall.toFixed(1)}%`);
         for (const [key, [label, unit]] of Object.entries(labels)) {
             const value = data.metrics[key];

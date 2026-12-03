@@ -14,6 +14,7 @@
                     {% if run.state == 'DOWNLOADING' or run.state == 'CONVERTING' or run.state == 'COMPILING' or run.state == 'SAVING' %}
                         <div>{% if run.state == 'CONVERTING' and run.metrics.preparation_step %}{{ run.metrics.preparation_step }}{% else %}{{ run.get_state_display }}{% endif %} · {% if run.metrics.progress_known == 0 or run.state == 'CONVERTING' and run.metrics.progress_known == None %}In progress{% else %}{% if run.metrics.phase_progress != None %}{{ run.metrics.phase_progress|floatformat:1 }}{% else %}{{ run.metrics.progress|default:0|floatformat:1 }}{% endif %}%{% endif %}</div>
                         {% if run.metrics.phase_progress != None %}<div>Overall training · {{ run.metrics.progress|default:0|floatformat:1 }}%</div>{% endif %}
+                        {% if run.state == 'CONVERTING' and run.metrics.current_file %}<div>{{ run.metrics.current_file }}</div>{% endif %}
                     {% else %}
                         <div>{{ run.get_state_display }}{% if run.state == 'COMPLETED' %} · 100.0%{% elif run.metrics.progress != None %} · {{ run.metrics.progress|floatformat:1 }}%{% endif %}</div>
                     {% endif %}
